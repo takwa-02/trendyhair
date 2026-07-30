@@ -1,0 +1,32 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+    # Level 5 is a pragmatic starting point for an existing production codebase:
+    # it catches undefined classes/methods/properties and bad argument types
+    # without demanding full type coverage (levels 6+) that would block work.
+    level: 5
+
+    paths:
+        - app
+        - routes
+        - database
+        - config
+
+    excludePaths:
+        analyse:
+            - app/Helper/system.php
+
+    # Helper files use global functions declared at runtime via composer autoload.
+    bootstrapFiles:
+        - vendor/autoload.php
+
+    ignoreErrors:
+        # Eloquent magic — relations and dynamic scopes resolved at runtime.
+        - identifier: larastan.noEnvCallsOutsideOfConfig
+        -
+            message: '#Unsafe usage of new static#'
+            path: app/Models
+
+    checkModelProperties: false
+    reportUnmatchedIgnoredErrors: false

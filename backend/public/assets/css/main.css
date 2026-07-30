@@ -1,0 +1,119 @@
+.transition {
+    transition-property: background-color !important;
+    transition-duration: 0.3s !important;
+    transition-timing-function: ease-in-out !important;
+}
+
+.transition:hover {
+    background-color: #acc4ff !important;
+    color: #fff;
+}
+.aspect-square {aspect-ratio: 1/1}
+.select2-container.select2-container-disabled .select2-choice {
+    background-color: #ddd;
+    border-color: #a8a8a8;
+}
+
+.co-table tr:nth-child(odd) {
+    background: #fafafa;
+}
+.co-table td {
+    padding: 10px;
+}
+
+.input-group .image-input {
+    width: 50%;
+    height: 250px;
+    background-position-y: center;
+    background-repeat: no-repeat;
+    background-size: contain;
+    background-position: bottom;
+}
+
+.wizard .input-group .image-input {
+    width: 100%;
+}
+
+.modal .select2 {
+    margin-left: 10px;
+    width: 95%;
+}
+
+.modal .input-group .image-input {
+    width: 100%;
+}
+
+.notifications a.nav-link {
+    color: #1bc5bd !important;
+}
+
+.input-group .image-input .image-input-wrapper {
+    width: 100%;
+    height: 100%
+}
+
+.input-group-text {
+    border-left-width: 0;
+    border-right-width: 0;
+}
+
+.input-group-text.custom1 {
+    border-left-width: 1px;
+    border-radius: 3px 0 0 3px;
+}
+
+.input-group-text.custom2 {
+    border-right-width: 1px;
+    border-radius: 0;
+}
+
+
+.dataTables_wrapper .dataTables_processing {
+    width: 200px;
+    display: inline-block;
+    padding: 7px;
+    right: 50%;
+    top: 7% !important;
+    /*margin-right: -100px;*/
+    margin-top: 10px;
+    text-align: center;
+
+    border: none !important;
+    background: none !important;
+    vertical-align: middle;
+    -webkit-box-shadow: none !important;
+    -moz-box-shadow: none !important;
+    box-shadow: none !important;
+}
+
+.card-features-content {
+    padding: 10px;
+    position: relative;
+    border: 2px solid #eee;
+    border-radius: 10px;
+}
+
+.card-features-content .remove-item {
+    position: absolute;
+    top: -10px;
+    right: -10px;
+    border-radius: 50%;
+}
+
+.justify-content-space-between {
+    justify-content: space-between
+}
+
+.card-features-content .preview-image {
+    width: 100px;
+    margin: 10px;
+    border-radius: 10px;
+    object-fit: cover;
+}
+
+.markers-tooltips {}
+.markers-tooltips h3 {display: block;padding: 0 5px}
+.markers-tooltips h3 small {margin-right: 5px;font-weight: 100}
+.markers-tooltips field {display: block;padding: 0 5px}
+.markers-tooltips field label {display: inline-block;width: 150px}
+.markers-tooltips field span {font-weight: bold; display: inline-block;}
