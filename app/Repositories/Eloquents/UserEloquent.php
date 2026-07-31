@@ -6,7 +6,6 @@ use App\Http\Resources\ProfileResource;
 use App\Jobs\SmsJob;
 use App\Models\Cart;
 use App\Models\CartItem;
-use App\Models\FcmToken;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\User;
@@ -257,15 +256,24 @@ class UserEloquent extends Uploader
         $response = Route::dispatch(passportTokenRequest());
 
         $data = json_decode($response->getContent());
-        $statusCode = json_decode($response->getStatusCode());
+        $statusCode = (int) $response->getStatusCode();
 
-        if (isset($data->error))
-            return response_api(false, $statusCode, $data->message, []);
+        if (isset($data->error)) {
+            return response_api(false, $statusCode, $data->message ?? __('auth.failed'), []);
+        }
+
+        // See AdminEloquent::refreshToken() — `isset($data->error)` is also
+        // false when $data is null, so this fell through and dereferenced
+        // null, turning a failed refresh into a 500.
+        if (! $data || ! isset($data->access_token)) {
+            return response_api(false, 401, __('auth.failed'), []);
+        }
+
         return response_api(true, 200, null, [
-            'token_type' => $data->token_type,
-            'expires_in' => $data->expires_in,
+            'token_type' => $data->token_type ?? 'Bearer',
+            'expires_in' => $data->expires_in ?? null,
             'access_token' => $data->access_token,
-            'refresh_token' => $data->refresh_token,
+            'refresh_token' => $data->refresh_token ?? null,
         ]);
     }
 
@@ -429,30 +437,14 @@ class UserEloquent extends Uploader
             $this->revokePassportTokensForUser((int) $user_id);
         }
 
-        // Reset device token status
-        // $device_reset = false;
-
-        // Update FCM token status based on provided device info
-        $device_reset = FcmToken::where('user_id', $user_id)
-            ->when(\request()->filled('device_id'), function ($query) {
-                $query->where('device_id', \request()->get('device_id'));
-            })
-            ->when(\request()->filled('device_type'), function ($query) {
-                $query->where('device_type', \request()->get('device_type'));
-            })
-            ->update(['status' => 'off']);
-
-        // If no specific device info provided, reset status for all FCM tokens of 'cooker' or 'customer' type
-        if (!$device_reset) {
-            $device_reset = FcmToken::where('user_id', $user_id)->update(['status' => 'off']);
-        }
-
-        // Return appropriate response based on success
-        return response_api(
-            $device_reset,
-            $device_reset ? 200 : 422,
-            $device_reset ? __('app.logout_success') : __('app.logout_failed'),
-            empObj()
-        );
+        // An FCM device-token reset used to run here, against App\Models\FcmToken.
+        // That class does not exist anywhere in this codebase — no model, no
+        // migration, no fcm_tokens table — so every authenticated logout hit a
+        // "Class not found" fatal and returned 500.
+        //
+        // The success of a logout is whether the tokens were revoked, which is
+        // done above. Push-device bookkeeping can be reinstated here if and
+        // when the FCM tables actually exist.
+        return response_api(true, 200, __('app.logout_success'), empObj());
     }
 }

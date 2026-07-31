@@ -19,10 +19,31 @@ use Illuminate\Support\Facades\Log;
 
 class CompetitionEloquent
 {
+    /**
+     * Rules the customer app needs to render and gate the game.
+     *
+     * These were previously hardcoded in the app's constants and persisted to
+     * localStorage, so the client enforced cooldowns and a balance cap the
+     * server knew nothing about — most visibly `gameBalanceCap`, which locked a
+     * player out of the game entirely once their wallet reached 30.
+     */
     public function settings(): array
     {
+        $questionTime = (int) settingByKey('competition_question_time');
+
+        // Deliberately NOT settingByKey(): that helper returns 0 for a missing
+        // key, which here would read as "cap the balance at zero" and lock every
+        // player out. Query directly so unset stays distinguishable from 0.
+        $capRow = \App\Models\Setting::query()
+            ->where('key', 'game_balance_cap')
+            ->where('is_active', 1)
+            ->value('value');
+
         return [
             'competition_interval_minutes' => $this->intervalMinutes(),
+            'competition_question_time' => $questionTime > 0 ? $questionTime : 20,
+            // null means "no cap" — the app must not invent one.
+            'game_balance_cap' => is_numeric($capRow) ? (float) $capRow : null,
         ];
     }
 

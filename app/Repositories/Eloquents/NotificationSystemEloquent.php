@@ -3,7 +3,6 @@
 namespace App\Repositories\Eloquents;
 
 use App\Models\FcmNotification;
-use App\Models\FcmToken;
 use App\Models\User;
 use Illuminate\Support\Facades\Log;
 

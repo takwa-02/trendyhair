@@ -266,16 +266,26 @@ class AdminEloquent extends Uploader
         $response = Route::dispatch(passportTokenRequest());
 
         $data = json_decode($response->getContent());
-        $statusCode = json_decode($response->getStatusCode());
+        $statusCode = (int) $response->getStatusCode();
 
-        if (isset($data->error))
-            return response_api(false, $statusCode, $data->message, []);
+        if (isset($data->error)) {
+            return response_api(false, $statusCode, $data->message ?? __('auth.failed'), []);
+        }
+
+        // `isset($data->error)` is false when $data is null too, so the old
+        // code fell straight through and dereferenced null. This was the
+        // single noisiest error in production (thousands of occurrences):
+        // any non-JSON or unexpected response from the token endpoint became
+        // a 500 instead of a clean auth failure.
+        if (! $data || ! isset($data->access_token)) {
+            return response_api(false, 401, __('auth.failed'), []);
+        }
 
         return response_api(true, 200, null, [
-            'token_type' => $data->token_type,
-            'expires_in' => $data->expires_in,
+            'token_type' => $data->token_type ?? 'Bearer',
+            'expires_in' => $data->expires_in ?? null,
             'access_token' => $data->access_token,
-            'refresh_token' => $data->refresh_token,
+            'refresh_token' => $data->refresh_token ?? null,
         ]);
     }
 

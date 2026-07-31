@@ -255,11 +255,20 @@ class OrderEloquent extends Uploader
 
             foreach ($cart->items as $cartItem) {
                 $shopifyProductId = (int) ($cartItem->product->shopify_product_id ?? 0);
+
+                // translation() returns null when the product has no row for
+                // the active locale, and this was dereferenced unguarded —
+                // one untranslated product 500'd the entire checkout. Fall
+                // back to any translation, then to a placeholder, so a data
+                // gap cannot block the order.
+                $translation = $cartItem->product->translation()
+                    ?? $cartItem->product->translations->first();
+
                 OrderItem::create([
                     'order_id' => $order->id,
                     'product_id' => $cartItem->product_id,
                     'shopify_product_id' => $shopifyProductId > 0 ? $shopifyProductId : null,
-                    'product_name' => $cartItem->product->translation()->name,
+                    'product_name' => $translation->name ?? ('#'.$cartItem->product_id),
                     'quantity' => $cartItem->quantity,
                     'price' => $cartItem->discounted_price ?? $cartItem->unit_price,
                     'total' => $cartItem->total_price,

@@ -60,29 +60,10 @@ function walletTransaction($user_id, $action, $amount, $wallet_balance)
     $wallet_transaction->save();
 }
 
-function saveFcmToken($user, $fcmToken, $deviceId, $deviceType)
-{
-
-    if (isset($deviceType)) {
-        $device = \App\Models\FcmToken::where('user_id', $user->id)
-            ->where('device_id', $deviceId)
-            ->first();
-        if (!isset($device))
-            // register device token
-            $device = new \App\Models\FcmToken();
-        $device->user_id = $user->id;
-
-        if (isset($deviceId))
-            $device->device_id = $deviceId;
-        $device->fcm_token = $fcmToken;
-        $device->type = $deviceType == 'A' ? 'android' : 'ios';
-        $device->status = 'on';
-        $device->save();
-
-        return $device;
-    }
-    return null;
-}
+// saveFcmToken() was removed: it operated on App\Models\FcmToken, which does
+// not exist in this codebase (no model, no migration, no fcm_tokens table), so
+// calling it could only ever raise "Class not found". It had no live callers.
+// Reinstate it alongside the FCM tables if push notifications are built out.
 
 function deleteAllBetween($beginning, $end, $string)
 {

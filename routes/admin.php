@@ -110,6 +110,16 @@ Route::group([
             Route::delete('{id}', [Api\Dashboard\UserController::class, 'destroy']);
         });
 
+        // Read-only wallet ledger for the dashboard wallets screen.
+        Route::get('wallet-transactions', [Api\Dashboard\WalletTransactionController::class, 'index']);
+
+        // Headline figures for the dashboard home tiles.
+        Route::get('statistics', [Api\Dashboard\StatisticController::class, 'index']);
+
+        // Settings key/value store (content + competition rules).
+        Route::get('settings', [Api\Dashboard\SettingController::class, 'index']);
+        Route::put('settings', [Api\Dashboard\SettingController::class, 'update']);
+
         Route::prefix('orders')->group(function () {
             Route::get('/', [Api\Dashboard\OrderController::class, 'index']);
             Route::get('{id}', [Api\Dashboard\OrderController::class, 'show']);

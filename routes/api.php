@@ -71,6 +71,9 @@ Route::group(['prefix' => 'v1', 'middleware' => [\App\Http\Middleware\Localizati
             Route::post('/', [Api\RewardController::class, 'claim']);
         });
 
+        // The signed-in customer's own wallet ledger, for the wallet screen.
+        Route::get('wallet-transactions', [Api\WalletTransactionController::class, 'index']);
+
         // Cart
         Route::group(['prefix' => 'order'], function () {
             Route::get('/', [Api\OrderController::class, 'index']);
