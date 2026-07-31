@@ -15,13 +15,35 @@ use Carbon\Carbon;
 use Exception;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class CompetitionEloquent
 {
+    /**
+     * Rules the customer app needs to render and gate the game.
+     *
+     * These were previously hardcoded in the app's constants and persisted to
+     * localStorage, so the client enforced cooldowns and a balance cap the
+     * server knew nothing about — most visibly `gameBalanceCap`, which locked a
+     * player out of the game entirely once their wallet reached 30.
+     */
     public function settings(): array
     {
+        $questionTime = (int) settingByKey('competition_question_time');
+
+        // Deliberately NOT settingByKey(): that helper returns 0 for a missing
+        // key, which here would read as "cap the balance at zero" and lock every
+        // player out. Query directly so unset stays distinguishable from 0.
+        $capRow = \App\Models\Setting::query()
+            ->where('key', 'game_balance_cap')
+            ->where('is_active', 1)
+            ->value('value');
+
         return [
             'competition_interval_minutes' => $this->intervalMinutes(),
+            'competition_question_time' => $questionTime > 0 ? $questionTime : 20,
+            // null means "no cap" — the app must not invent one.
+            'game_balance_cap' => is_numeric($capRow) ? (float) $capRow : null,
         ];
     }
 
@@ -50,7 +72,7 @@ class CompetitionEloquent
                 ->where('status', CompetitionStage::STATUS_ACTIVE)
                 ->find($stageId);
 
-            if (! $stage) {
+            if (!$stage) {
                 return response_api(false, 404, __('app.competition_stage_not_found'), empObj());
             }
 
@@ -74,7 +96,7 @@ class CompetitionEloquent
                 ->where('user_id', $userId)
                 ->find($attemptId);
 
-            if (! $attempt) {
+            if (!$attempt) {
                 return response_api(false, 404, __('app.competition_attempt_not_found'), empObj());
             }
 
@@ -106,7 +128,7 @@ class CompetitionEloquent
                 ->withCount('activeQuestions')
                 ->find($stageId);
 
-            if (! $stage) {
+            if (!$stage) {
                 return response_api(false, 404, __('app.competition_stage_not_found'), empObj());
             }
 
@@ -122,7 +144,7 @@ class CompetitionEloquent
                 ]);
             }
 
-            if (! $this->hasCompletedPreviousStages($userId, $stage)) {
+            if (!$this->hasCompletedPreviousStages($userId, $stage)) {
                 return response_api(false, 422, __('app.reward_not_earned'), empObj());
             }
 
@@ -186,91 +208,141 @@ class CompetitionEloquent
 
     public function submit(int $attemptId, int $userId, array $answersPayload)
     {
-        DB::beginTransaction();
         try {
-            $attempt = CompetitionAttempt::query()
-                ->with('stage')
-                ->where('user_id', $userId)
-                ->find($attemptId);
+            return DB::transaction(function () use ($attemptId, $userId, $answersPayload) {
+                $attempt = CompetitionAttempt::query()
+                    ->with('stage')
+                    ->where('user_id', $userId)
+                    ->lockForUpdate()
+                    ->find($attemptId);
 
-            if (! $attempt) {
-                return response_api(false, 404, __('app.competition_attempt_not_found'), empObj());
-            }
-
-            if ($attempt->status !== CompetitionAttempt::STATUS_IN_PROGRESS) {
-                return response_api(false, 422, __('app.competition_attempt_already_finished'), empObj());
-            }
-
-            $this->ensureAttemptHasQuestionPool($attempt);
-            $attempt->refresh();
-
-            $stage = $attempt->stage;
-            $questions = $this->questionsForAttempt($attempt)->keyBy('id');
-
-            if ($questions->isEmpty()) {
-                return response_api(false, 422, __('app.competition_no_questions'), empObj());
-            }
-
-            if (count($answersPayload) !== $questions->count()) {
-                return response_api(false, 422, __('app.competition_answer_all_questions'), empObj());
-            }
-
-            $correct = 0;
-
-            foreach ($answersPayload as $item) {
-                $questionId = (int) $item['competition_question_id'];
-                $answerId = (int) $item['competition_answer_id'];
-
-                if (! $questions->has($questionId)) {
-                    return response_api(false, 422, __('app.competition_invalid_question'), empObj());
+                if (!$attempt) {
+                    return response_api(false, 404, __('app.competition_attempt_not_found'), empObj());
                 }
 
-                $question = $questions->get($questionId);
-                $selected = $question->answers->firstWhere('id', $answerId);
-
-                if (! $selected) {
-                    return response_api(false, 422, __('app.competition_invalid_answer'), empObj());
+                if ($attempt->status !== CompetitionAttempt::STATUS_IN_PROGRESS) {
+                    return response_api(false, 422, __('app.competition_attempt_already_finished'), empObj());
                 }
 
-                $isCorrect = (bool) $selected->is_correct;
-                if ($isCorrect) {
-                    $correct++;
+                $this->ensureAttemptHasQuestionPool($attempt);
+                $attempt->refresh();
+
+                $stage = $attempt->stage;
+                $questions = $this->questionsForAttempt($attempt)->keyBy('id');
+
+                if ($questions->isEmpty()) {
+                    return response_api(false, 422, __('app.competition_no_questions'), empObj());
                 }
 
-                CompetitionAttemptAnswer::create([
-                    'competition_attempt_id' => $attempt->id,
-                    'competition_question_id' => $questionId,
-                    'competition_answer_id' => $answerId,
-                    'is_correct' => $isCorrect,
-                    'time_spent_seconds' => $item['time_spent_seconds'] ?? null,
+                if (count($answersPayload) !== $questions->count()) {
+                    return response_api(false, 422, __('app.competition_answer_all_questions'), empObj());
+                }
+
+                $submittedQuestionIds = collect($answersPayload)
+                    ->pluck('competition_question_id')
+                    ->map(fn ($questionId) => (int) $questionId);
+
+                if ($submittedQuestionIds->unique()->count() !== $questions->count()) {
+                    return response_api(false, 422, __('app.competition_answer_all_questions'), empObj());
+                }
+
+                $correct = 0;
+                $attemptAnswers = [];
+
+                foreach ($answersPayload as $item) {
+                    $questionId = (int) $item['competition_question_id'];
+                    $answerId = (int) $item['competition_answer_id'];
+
+                    if (!$questions->has($questionId)) {
+                        return response_api(false, 422, __('app.competition_invalid_question'), empObj());
+                    }
+
+                    $question = $questions->get($questionId);
+                    $selected = $question->answers->firstWhere('id', $answerId);
+
+                    if (!$selected) {
+                        return response_api(false, 422, __('app.competition_invalid_answer'), empObj());
+                    }
+
+                    $isCorrect = (bool) $selected->is_correct;
+                    if ($isCorrect) {
+                        $correct++;
+                    }
+
+                    $attemptAnswers[] = [
+                        'competition_attempt_id' => $attempt->id,
+                        'competition_question_id' => $questionId,
+                        'competition_answer_id' => $answerId,
+                        'is_correct' => $isCorrect,
+                        'time_spent_seconds' => $item['time_spent_seconds'] ?? null,
+                    ];
+                }
+
+                foreach ($attemptAnswers as $attemptAnswer) {
+                    CompetitionAttemptAnswer::create($attemptAnswer);
+                }
+
+                $total = $questions->count();
+                $user = User::query()->lockForUpdate()->findOrFail($userId);
+
+                // A stage pays out once. Replays are still allowed (the cooldown
+                // governs those) but they no longer credit the wallet — otherwise
+                // the easiest stage could be re-won every cooldown period forever.
+                // `wallet_credited` was already being written here; it was simply
+                // never read back, so nothing enforced the limit.
+                $alreadyPaid = CompetitionAttempt::query()
+                    ->where('user_id', $userId)
+                    ->where('competition_stage_id', $stage->id)
+                    ->where('wallet_credited', true)
+                    ->where('id', '!=', $attempt->id)
+                    ->lockForUpdate()
+                    ->exists();
+
+                // Rounded to 2dp to match users.wallet decimal(10,2); rounding to 3
+                // made the ledger disagree with the balance it claimed to record.
+                $prizeEarned = ($total > 0 && !$alreadyPaid)
+                    ? round(((float) $stage->prize) * ($correct / $total), 2)
+                    : 0;
+
+                $attempt->update([
+                    'status' => CompetitionAttempt::STATUS_COMPLETED,
+                    'correct_answers' => $correct,
+                    'total_questions' => $total,
+                    'prize_earned' => $prizeEarned,
+                    'completed_at' => now(),
                 ]);
-            }
 
-            $total = $questions->count();
-            $prizeEarned = $total > 0
-                ? round(((float) $stage->prize) * ($correct / $total), 3)
-                : 0;
+                if ($prizeEarned > 0) {
+                    $user->wallet = round((float) $user->wallet + $prizeEarned, 2);
+                    $user->save();
 
-            $attempt->update([
-                'status' => CompetitionAttempt::STATUS_COMPLETED,
-                'correct_answers' => $correct,
-                'total_questions' => $total,
-                'prize_earned' => $prizeEarned,
-                'completed_at' => now(),
-            ]);
+                    walletTransaction(
+                        $user->id,
+                        'competition_prize_stage_' . $stage->id,
+                        $prizeEarned,
+                        $user->wallet
+                    );
 
-            DB::commit();
+                    $attempt->update(['wallet_credited' => true]);
+                }
 
-            $attempt->load(['stage', 'answers']);
+                $attempt->load(['stage', 'answers']);
 
-            return response_api(true, 200, __('app.competition_completed'), [
-                'attempt' => new CompetitionAttemptResource($attempt),
-                'wallet_balance' => (float) User::find($userId)?->wallet,
-            ]);
+                return response_api(true, 200, __('app.competition_completed'), [
+                    'attempt' => new CompetitionAttemptResource($attempt),
+                    'wallet_balance' => (float) $user->wallet,
+                ]);
+            });
         } catch (Exception $e) {
-            DB::rollBack();
+            // Raw messages leaked SQL (e.g. the duplicate-key error raised when
+            // the same question is submitted twice) straight to the client.
+            Log::error('Competition submit failed', [
+                'attempt_id' => $attemptId,
+                'user_id' => $userId,
+                'message' => $e->getMessage(),
+            ]);
 
-            return response_api(false, 500, $e->getMessage(), []);
+            return response_api(false, 500, __('app.something_went_wrong'), empObj());
         }
     }
 
@@ -301,7 +373,7 @@ class CompetitionEloquent
     {
         $attempt->loadMissing('stage');
 
-        if (! empty($attempt->selected_question_ids)) {
+        if (!empty($attempt->selected_question_ids)) {
             return;
         }
 
@@ -324,7 +396,7 @@ class CompetitionEloquent
 
         $ids = $attempt->selected_question_ids;
 
-        if (empty($ids) || ! is_array($ids)) {
+        if (empty($ids) || !is_array($ids)) {
             return $this->questionsForStagePlay($attempt->stage);
         }
 
@@ -371,7 +443,7 @@ class CompetitionEloquent
                 ->whereColumn('correct_answers', '>=', 'total_questions')
                 ->exists();
 
-            if (! $completed) {
+            if (!$completed) {
                 return false;
             }
         }
@@ -388,7 +460,7 @@ class CompetitionEloquent
             ->orderByDesc('completed_at')
             ->first();
 
-        if (! $lastCompleted) {
+        if (!$lastCompleted) {
             return null;
         }
 

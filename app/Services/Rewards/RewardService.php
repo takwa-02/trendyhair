@@ -87,7 +87,7 @@ class RewardService
      * Levels the user is entitled to, with claim state — lets the client render
      * the rewards screen without guessing.
      *
-     * @return array<int, array{level: string, amount: float, earned: bool, claimed: bool}>
+     * @return array<int, array{level: string, amount: float, earned: bool, claimed: bool, required_stages: int, completed_stages: int}>
      */
     public function statusFor(int $userId): array
     {
@@ -95,6 +95,8 @@ class RewardService
         $levels = [];
 
         foreach ((array) config('rewards.levels', []) as $level => $amount) {
+            $required = (int) config("rewards.criteria.{$level}.completed_stages", 0);
+
             $levels[] = [
                 'level' => $level,
                 'amount' => (float) $amount,
@@ -109,26 +111,15 @@ class RewardService
     /**
      * Whether the user has met the criteria for a level.
      *
-     * ---------------------------------------------------------------------
-     * TODO(product): the criteria for each level are not defined anywhere in
-     * this codebase, so this currently returns true — preserving the previous
-     * behaviour, where any authenticated caller could claim any level.
+     * A level is earned by completing a configured number of DISTINCT
+     * competition stages. Distinct matters: replaying one stage must not
+     * accumulate toward a claim, or a single easy stage unlocks everything.
      *
-     * The replay exploit is closed regardless: the unique index caps a user at
-     * one claim per level. But until real criteria are implemented, a user can
-     * still claim all three levels without earning them, for a bounded
-     * one-off cost of the configured total per account.
-     *
-     * Implement this against whatever "level" means for the product, e.g.
-     * completed competition stages:
-     *
-     *     $required = config("rewards.criteria.{$level}.completed_stages", 0);
-     *     return CompetitionAttempt::query()
-     *         ->where('user_id', $user->id)
-     *         ->where('status', CompetitionAttempt::STATUS_COMPLETED)
-     *         ->distinct('competition_stage_id')
-     *         ->count('competition_stage_id') >= $required;
-     * ---------------------------------------------------------------------
+     * Thresholds live in config/rewards.php so they can be retuned without a
+     * code change. A level with no configured criteria requires 0 stages,
+     * which reproduces the old always-claimable behaviour — so an unconfigured
+     * level fails open by design rather than locking users out of a reward
+     * they can see on the rewards screen.
      */
     private function hasEarned(User $user, string $level): bool
     {

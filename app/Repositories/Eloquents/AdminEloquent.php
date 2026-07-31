@@ -5,14 +5,10 @@ namespace App\Repositories\Eloquents;
 use App\Models\Admin;
 use App\Repositories\Uploader;
 use Exception;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Spatie\Permission\Models\Role;
 
-/**
- *
- */
 class AdminEloquent extends Uploader
 {
     /**
@@ -20,15 +16,12 @@ class AdminEloquent extends Uploader
      */
     private $model;
 
-    /**
-     * @param Admin $model
-     */
     public function __construct(Admin $model)
     {
         $this->model = $model;
     }
 
-    function index()
+    public function index()
     {
         try {
             $page_size = isset($request['page_size']) ? $request['page_size'] : max_pagination();
@@ -42,7 +35,7 @@ class AdminEloquent extends Uploader
             $page_number = $page_number - 1;
             $page_number = $page_number > $page_count ? $page_count - 1 : $page_number;
 
-            $admins = $query->take($page_size)->skip((int)$page_number * $page_size)->latest()->get();
+            $admins = $query->take($page_size)->skip((int) $page_number * $page_size)->latest()->get();
 
             $data = [
                 'admins' => $admins,
@@ -51,8 +44,9 @@ class AdminEloquent extends Uploader
                     'total_pages' => $page_count,
                     'total_items' => $count,
                     'page_size' => intval($page_size),
-                ]
+                ],
             ];
+
             return response_api(true, 200, null, $data);
         } catch (\Exception $e) {
             return response_api(false, 500, $e->getMessage(), []);
@@ -76,7 +70,7 @@ class AdminEloquent extends Uploader
         return response_api(true, 200, null, $data);
     }
 
-    function create(array $data)
+    public function create(array $data)
     {
         try {
             DB::beginTransaction();
@@ -107,7 +101,7 @@ class AdminEloquent extends Uploader
         }
     }
 
-    function update(array $data, $id = null)
+    public function update(array $data, $id = null)
     {
         $admin = $this->model->find($id);
         $admin->update([
@@ -137,8 +131,7 @@ class AdminEloquent extends Uploader
         return response_api(true, 200, __('app.success'), $admin);
     }
 
-
-    function delete($id)
+    public function delete($id)
     {
         $admin = $this->model->findOrFail($id);
 
@@ -236,7 +229,7 @@ class AdminEloquent extends Uploader
 
         $admin = $this->model->where('phone', request('username', request('phone')))->first();
 
-        if (! $admin) {
+        if (!$admin) {
             return response_api(false, 422, __('auth.failed'), []);
         }
 
@@ -245,7 +238,7 @@ class AdminEloquent extends Uploader
         }
 
         // Prepare the token object
-        $token = (object)[
+        $token = (object) [
             'token_type' => $token_obj->token_type,
             'expires_in' => $token_obj->expires_in,
             'access_token' => $token_obj->access_token,
@@ -261,21 +254,31 @@ class AdminEloquent extends Uploader
     }
 
     // refresh token
-    function refreshToken()
+    public function refreshToken()
     {
         $response = Route::dispatch(passportTokenRequest());
 
         $data = json_decode($response->getContent());
-        $statusCode = json_decode($response->getStatusCode());
+        $statusCode = (int) $response->getStatusCode();
 
-        if (isset($data->error))
-            return response_api(false, $statusCode, $data->message, []);
+        if (isset($data->error)) {
+            return response_api(false, $statusCode, $data->message ?? __('auth.failed'), []);
+        }
+
+        // `isset($data->error)` is false when $data is null too, so the old
+        // code fell straight through and dereferenced null. This was the
+        // single noisiest error in production (thousands of occurrences):
+        // any non-JSON or unexpected response from the token endpoint became
+        // a 500 instead of a clean auth failure.
+        if (!$data || !isset($data->access_token)) {
+            return response_api(false, 401, __('auth.failed'), []);
+        }
 
         return response_api(true, 200, null, [
-            'token_type' => $data->token_type,
-            'expires_in' => $data->expires_in,
+            'token_type' => $data->token_type ?? 'Bearer',
+            'expires_in' => $data->expires_in ?? null,
             'access_token' => $data->access_token,
-            'refresh_token' => $data->refresh_token,
+            'refresh_token' => $data->refresh_token ?? null,
         ]);
     }
 

@@ -3,13 +3,9 @@
 namespace App\Repositories\Eloquents;
 
 use App\Models\FcmNotification;
-use App\Models\FcmToken;
 use App\Models\User;
 use Illuminate\Support\Facades\Log;
 
-/**
- *
- */
 class NotificationSystemEloquent
 {
     private $devicesIds;
@@ -18,6 +14,7 @@ class NotificationSystemEloquent
 
     // Notification types constants
     const TYPE_CUSTOMER = 'user';
+
     const TYPE_ADMIN = 'admin';
 
     /**
@@ -26,8 +23,9 @@ class NotificationSystemEloquent
     public static function getInstance(): self
     {
         if (self::$instance === null) {
-            self::$instance = new self();
+            self::$instance = new self;
         }
+
         return self::$instance;
     }
 
@@ -141,6 +139,7 @@ class NotificationSystemEloquent
     {
         if (empty($tokens)) {
             Log::warning('Attempted to send bulk notification with empty tokens array');
+
             return false;
         }
         $results = [];
@@ -164,12 +163,14 @@ class NotificationSystemEloquent
     {
         try {
             $payload = $this->buildPayloadForTopic($topic, $title, $message, $badgeCount, $customData);
+
             return $this->sendToFirebase($payload);
         } catch (\Exception $e) {
             Log::error('Topic notification error: ' . $e->getMessage(), [
                 'topic' => $topic,
-                'title' => $title
+                'title' => $title,
             ]);
+
             return false;
         }
     }
@@ -235,16 +236,16 @@ class NotificationSystemEloquent
     protected function buildPayloadForTopic($topic, $title, $message, $badgeCount, $customData)
     {
         return [
-            "message" => [
-                "topic" => $topic,
-                "notification" => [
+            'message' => [
+                'topic' => $topic,
+                'notification' => [
                     'body' => $message,
                     'title' => $title,
                 ],
-                "android" => [
-                    "notification" => [
-                        "sound" => "default"
-                    ]
+                'android' => [
+                    'notification' => [
+                        'sound' => 'default',
+                    ],
                 ],
                 'apns' => [
                     'payload' => [
@@ -258,7 +259,7 @@ class NotificationSystemEloquent
                         ],
                     ],
                 ],
-                "data" => $this->normalizeCustomData($customData),
+                'data' => $this->normalizeCustomData($customData),
             ],
         ];
     }
@@ -282,7 +283,8 @@ class NotificationSystemEloquent
             } elseif (is_array($value) || is_object($value)) {
                 return json_encode($value);
             }
-            return (string)$value;
+
+            return (string) $value;
         }, $customData);
     }
 
@@ -316,6 +318,7 @@ class NotificationSystemEloquent
         }
 
         curl_close($ch);
+
         return $result;
     }
 
@@ -377,8 +380,7 @@ class NotificationSystemEloquent
         return __('app.notification-message.' . $action, $data, $local);
     }
 
-    public
-    function getTitleTrans($action, $data, $local)
+    public function getTitleTrans($action, $data, $local)
     {
         return __(notification_action_trans() . '.' . $action, $data, $local);
     }

@@ -15,7 +15,12 @@ return [
     |
     */
 
-    'enabled' => env('TELESCOPE_ENABLED', true),
+    // Opt-in rather than opt-out. This defaulted to true, so any environment
+    // that simply did not set the variable ran Telescope — and where the
+    // telescope_* migrations had not been run that produced a steady stream of
+    // "Base table or view not found: telescope_entries" errors on every
+    // request, plus the recording overhead in production.
+    'enabled' => env('TELESCOPE_ENABLED', false),
 
     /*
     |--------------------------------------------------------------------------

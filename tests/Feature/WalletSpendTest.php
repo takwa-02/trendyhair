@@ -15,10 +15,12 @@ use Illuminate\Http\Request;
 use Tests\TestCase;
 
 /**
- * Characterisation tests for the "spend wallet at checkout" path.
+ * Regression tests for the "spend wallet at checkout" path.
  *
- * These document CURRENT behaviour, including the defects. They are written to
- * prove the exploit exists, not to assert desired behaviour.
+ * These previously proved an exploit: the discount was computed from the real
+ * balance while the debit was gated on the client's `wallet_amount`, so
+ * sending 0 bought a free discount on every order. They now assert the server
+ * ignores the client's figure entirely.
  */
 class WalletSpendTest extends TestCase
 {
@@ -75,10 +77,11 @@ class WalletSpendTest extends TestCase
     }
 
     /**
-     * THE EXPLOIT: use_wallet=true with wallet_amount=0 discounts the order
-     * total by the full wallet balance while never debiting the wallet.
+     * The former exploit: use_wallet=true with wallet_amount=0 took the full
+     * balance off the total but never debited it. Discount and debit now come
+     * from one figure, so zero means zero on both sides — no free discount.
      */
-    public function test_use_wallet_with_zero_wallet_amount_discounts_without_debiting(): void
+    public function test_zero_wallet_amount_gives_no_discount_and_no_debit(): void
     {
         [$user, $governorate, $city] = $this->seedCheckout(wallet: 40, unitPrice: 100);
 
@@ -87,26 +90,112 @@ class WalletSpendTest extends TestCase
             'city_id' => $city->id,
             'payment_type' => 'cash',
             'use_wallet' => true,
-            'wallet_amount' => 0,      // client simply omits/zeroes this
+            'wallet_amount' => 0,
         ]);
 
         $order = Order::query()->latest('id')->first();
 
-        // Server discounted the order by the full wallet balance...
-        $this->assertSame(60.0, (float) $order->total, 'order total should be 100 - 40 wallet');
-
-        // ...but the wallet was never debited.
-        $this->assertSame(40.0, (float) $user->fresh()->wallet, 'wallet was NOT debited — free discount');
-
-        // And the order records the client-supplied amount, not the applied one.
+        $this->assertSame(100.0, (float) $order->total, 'no discount without a debit');
+        $this->assertSame(40.0, (float) $user->fresh()->wallet, 'balance untouched');
         $this->assertSame(0.0, (float) $order->wallet_amount);
     }
 
     /**
-     * Repeating the above drains nothing, so the same balance discounts every
-     * order — unbounded value extraction from a fixed balance.
+     * The cart lets a user redeem part of their balance. That must still work:
+     * the client's amount is honoured as a CAP, and debited in full.
      */
-    public function test_exploit_is_repeatable_across_orders(): void
+    public function test_partial_redemption_is_honoured_and_debited(): void
+    {
+        [$user, $governorate, $city] = $this->seedCheckout(wallet: 40, unitPrice: 100);
+
+        $this->placeOrder([
+            'governorate_id' => $governorate->id,
+            'city_id' => $city->id,
+            'payment_type' => 'cash',
+            'use_wallet' => true,
+            'wallet_amount' => 15,
+        ]);
+
+        $order = Order::query()->latest('id')->first();
+
+        $this->assertSame(85.0, (float) $order->total, '100 - 15 redeemed');
+        $this->assertSame(25.0, (float) $user->fresh()->wallet, '40 - 15 debited');
+        $this->assertSame(15.0, (float) $order->wallet_amount);
+    }
+
+    /**
+     * A client asking for more than it has is clamped to the real balance —
+     * the amount can only ever be reduced by client input, never inflated.
+     */
+    public function test_inflated_wallet_amount_is_clamped_to_the_real_balance(): void
+    {
+        [$user, $governorate, $city] = $this->seedCheckout(wallet: 40, unitPrice: 100);
+
+        $this->placeOrder([
+            'governorate_id' => $governorate->id,
+            'city_id' => $city->id,
+            'payment_type' => 'cash',
+            'use_wallet' => true,
+            'wallet_amount' => 9999,
+        ]);
+
+        $order = Order::query()->latest('id')->first();
+
+        $this->assertSame(60.0, (float) $order->total, 'clamped to the 40 available');
+        $this->assertSame(0.0, (float) $user->fresh()->wallet);
+        $this->assertSame(40.0, (float) $order->wallet_amount);
+    }
+
+    /**
+     * With no cap configured (the default) the whole balance is redeemable —
+     * behaviour is unchanged for anyone who does not opt in.
+     */
+    public function test_no_cap_by_default(): void
+    {
+        $this->assertNull(config('rewards.max_wallet_redemption_per_order'));
+
+        [$user, $governorate, $city] = $this->seedCheckout(wallet: 40, unitPrice: 100);
+
+        $this->placeOrder([
+            'governorate_id' => $governorate->id,
+            'city_id' => $city->id,
+            'payment_type' => 'cash',
+            'use_wallet' => true,
+            'wallet_amount' => 40,
+        ]);
+
+        $this->assertSame(60.0, (float) Order::query()->latest('id')->first()->total);
+    }
+
+    /**
+     * With the cap set, redemption is limited per order even if the client
+     * asks for more and the balance would cover it.
+     */
+    public function test_per_order_cap_is_enforced_when_configured(): void
+    {
+        config()->set('rewards.max_wallet_redemption_per_order', 5);
+
+        [$user, $governorate, $city] = $this->seedCheckout(wallet: 40, unitPrice: 100);
+
+        $this->placeOrder([
+            'governorate_id' => $governorate->id,
+            'city_id' => $city->id,
+            'payment_type' => 'cash',
+            'use_wallet' => true,
+            'wallet_amount' => 40,   // asks for 40, capped to 5
+        ]);
+
+        $order = Order::query()->latest('id')->first();
+
+        $this->assertSame(95.0, (float) $order->total, 'only 5 may be redeemed');
+        $this->assertSame(5.0, (float) $order->wallet_amount);
+        $this->assertSame(35.0, (float) $user->fresh()->wallet, 'only 5 debited');
+    }
+
+    /**
+     * The balance is finite: once spent, later orders get no discount.
+     */
+    public function test_wallet_cannot_be_reused_across_orders(): void
     {
         [$user, $governorate, $city] = $this->seedCheckout(wallet: 40, unitPrice: 100);
 
@@ -123,21 +212,22 @@ class WalletSpendTest extends TestCase
             $cart->calculateTotals();
             $cart->save();
 
+            // Each order asks for the whole 40; only the first one has it.
             $this->placeOrder([
                 'governorate_id' => $governorate->id,
                 'city_id' => $city->id,
                 'payment_type' => 'cash',
                 'use_wallet' => true,
-                'wallet_amount' => 0,
+                'wallet_amount' => 40,
             ]);
         }
 
-        $this->assertSame(40.0, (float) $user->fresh()->wallet, 'balance never drops');
+        $this->assertSame(0.0, (float) $user->fresh()->wallet, 'balance is spent, once');
         $this->assertSame(3, Order::query()->count());
         $this->assertSame(
-            [60.0, 60.0, 60.0],
-            Order::query()->pluck('total')->map(fn ($t) => (float) $t)->all(),
-            'every order discounted by the same 40'
+            [60.0, 100.0, 100.0],
+            Order::query()->orderBy('id')->pluck('total')->map(fn ($t) => (float) $t)->all(),
+            'only the first order gets the 40; the rest pay full price'
         );
     }
 

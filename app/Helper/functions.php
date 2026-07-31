@@ -1,7 +1,6 @@
 <?php
 
 use App\Models\Language;
-use App\Models\User;
 use App\Models\WalletTransaction;
 use Illuminate\Http\Request;
 
@@ -50,7 +49,7 @@ function getLanguages($is_all = null, $get_name = null)
 
 function walletTransaction($user_id, $action, $amount, $wallet_balance)
 {
-    $wallet_transaction = new WalletTransaction();
+    $wallet_transaction = new WalletTransaction;
 
     $wallet_transaction->user_id = $user_id;
     $wallet_transaction->action = $action;
@@ -60,29 +59,10 @@ function walletTransaction($user_id, $action, $amount, $wallet_balance)
     $wallet_transaction->save();
 }
 
-function saveFcmToken($user, $fcmToken, $deviceId, $deviceType)
-{
-
-    if (isset($deviceType)) {
-        $device = \App\Models\FcmToken::where('user_id', $user->id)
-            ->where('device_id', $deviceId)
-            ->first();
-        if (!isset($device))
-            // register device token
-            $device = new \App\Models\FcmToken();
-        $device->user_id = $user->id;
-
-        if (isset($deviceId))
-            $device->device_id = $deviceId;
-        $device->fcm_token = $fcmToken;
-        $device->type = $deviceType == 'A' ? 'android' : 'ios';
-        $device->status = 'on';
-        $device->save();
-
-        return $device;
-    }
-    return null;
-}
+// saveFcmToken() was removed: it operated on App\Models\FcmToken, which does
+// not exist in this codebase (no model, no migration, no fcm_tokens table), so
+// calling it could only ever raise "Class not found". It had no live callers.
+// Reinstate it alongside the FCM tables if push notifications are built out.
 
 function deleteAllBetween($beginning, $end, $string)
 {
@@ -109,13 +89,13 @@ function deleteAllBetween($beginning, $end, $string)
     ); // recursion to ensure all occurrences are replaced
 }
 
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 
 function getPexelsImage($item, $type = 'food')
 {
     sleep(1);
-    $client = new \GuzzleHttp\Client();
+    $client = new \GuzzleHttp\Client;
     $response = $client->request('GET', 'https://api.pexels.com/v1/search', [
         'query' => [
             'query' => $item . ' ' . $type,
@@ -163,7 +143,7 @@ function formatWawpChatId(string $phone, $dedupKey = null): string
     }
 
     if (str_starts_with($digits, '0')) {
-        $digits =  substr($digits, 1);
+        $digits = substr($digits, 1);
     }
 
     // الآن صار E.164 بدون +
@@ -177,13 +157,14 @@ function whatsapp($phone, $body, $dedupKey = null)
 
     $chatId = formatWawpChatId($phone, $dedupKey);
 
-//    $url = "https://wawp.net/wp-json/awp/v1/send";
-    $url = "https://api.wawp.net/v2/send/text";
+    //    $url = "https://wawp.net/wp-json/awp/v1/send";
+    $url = 'https://api.wawp.net/v2/send/text';
     $response = Illuminate\Support\Facades\Http::timeout(20)->post($url, [
-        'instance_id'   => $instanceId,
-        'access_token'  => $accessToken,
-        'chatId'        => $chatId,
-        'message'       => $body,
+        'instance_id' => $instanceId,
+        'access_token' => $accessToken,
+        'chatId' => $chatId,
+        'message' => $body,
     ]);
+
     return $response;
 }

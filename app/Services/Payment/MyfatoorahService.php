@@ -7,13 +7,14 @@ use App\Models\Order;
 use App\Models\User;
 use App\Services\Notifications\WhatsAppOrderNotificationService;
 use App\Services\Shopify\ShopifyInventoryService;
-use Illuminate\Validation\ValidationException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 
 class MyfatoorahService
 {
-
     private $token;
+
     private $url;
 
     public function __construct()
@@ -33,7 +34,7 @@ class MyfatoorahService
             //     throw new \Exception("CustomerMobile must be 11 digits long after removing 00.");
             // }
 
-            //KNET = 1 /  VISA = 2 / Apple Pay = 24 / Google Pay = 26
+            // KNET = 1 /  VISA = 2 / Apple Pay = 24 / Google Pay = 26
             $pt = mb_strtolower((string) $order->payment_type, 'UTF-8');
 
             if (str_contains($pt, 'knet')) {
@@ -48,26 +49,25 @@ class MyfatoorahService
                 throw new \Exception('Unsupported payment method: ' . $order->payment_type);
             }
 
-
             $final_price = $order->total;
-
 
             if ($final_price <= 0) {
                 throw new \Exception('You dont need to pay anything. Your wallet gives the order price.');
+
                 return;
             }
 
             $http = \Http::withToken($this->token)
                 ->post($this->url . '/ExecutePayment', [
                     'CustomerName' => $user->name,
-                    'CustomerMobile' => $user->phone_number ?? "55558718",
+                    'CustomerMobile' => $user->phone_number ?? '55558718',
                     'InvoiceValue' => $final_price,
-                    'CallBackUrl' => route('payment.success').'?order_id=' . $order->id,
-                    'Errorurl' => route('payment.error').'?order_id=' . $order->id,
+                    'CallBackUrl' => route('payment.success') . '?order_id=' . $order->id,
+                    'Errorurl' => route('payment.error') . '?order_id=' . $order->id,
                     'CustomerReference' => $order->id,
                     'PaymentMethodId' => $paymentMethodId,
                     'NotificationOption' => 'LNK',
-                    'DisplayCurrencyIso' => 'KWD'
+                    'DisplayCurrencyIso' => 'KWD',
                 ]);
 
             $response = $http->json();
@@ -95,6 +95,7 @@ class MyfatoorahService
         try {
             if (empty($payment_id)) {
                 Log::warning('MyFatoorah validate: missing payment id', ['order_id' => $order->id]);
+
                 return;
             }
 
@@ -110,6 +111,7 @@ class MyfatoorahService
                     'order_id' => $order->id,
                     'response' => $data,
                 ]);
+
                 return;
             }
 
@@ -119,6 +121,7 @@ class MyfatoorahService
                     'order_id' => $order->id,
                     'customer_reference' => $customerRef,
                 ]);
+
                 return;
             }
 
@@ -134,23 +137,15 @@ class MyfatoorahService
                     'payment_status' => 'paid',
                 ]);
 
-                if ($order->wallet_amount > 0) {
-                    $user = User::find($order->user_id);
-                    $wallet_transaction = $user->wallet;
-                    $deductible_amount = min($order->subtotal, $user->wallet, $order->wallet_amount);
-                    walletTransaction($user->id, 'payment_order', -$deductible_amount, $wallet_transaction);
-                    $user->wallet -= $deductible_amount;
-                    $user->save();
-                }
+                // No wallet debit here any more — OrderEloquent::store()
+                // already took it when the order was created. Debiting again
+                // on the callback would charge the balance twice.
 
                 app(ShopifyInventoryService::class)->deductForOrder($order);
                 $this->clearCartForUser($order->user_id);
                 app(WhatsAppOrderNotificationService::class)->sendSuccessfulOrderNotification($order);
             } else {
-                $order->update([
-                    'payment_status' => Order::PAYMENT_FAILED,
-                    'status' => Order::STATUS_CANCELLED,
-                ]);
+                $this->failOrder($order);
             }
         } catch (\Exception $e) {
             Log::error('MyFatoorah validate failed', [
@@ -158,6 +153,47 @@ class MyfatoorahService
                 'message' => $e->getMessage(),
             ]);
         }
+    }
+
+    /**
+     * Mark an order failed and return any wallet money it consumed.
+     *
+     * The wallet is debited when the order is created, so an order that never
+     * gets paid must give the balance back — otherwise an abandoned card
+     * payment silently eats the user's credit.
+     *
+     * Only refunds on the transition into a failed state, so repeated
+     * callbacks for the same order cannot refund twice.
+     */
+    private function failOrder(Order $order): void
+    {
+        if ($order->payment_status === Order::PAYMENT_FAILED) {
+            return;
+        }
+
+        DB::transaction(function () use ($order) {
+            $walletAmount = (float) $order->wallet_amount;
+
+            $order->update([
+                'payment_status' => Order::PAYMENT_FAILED,
+                'status' => Order::STATUS_CANCELLED,
+            ]);
+
+            if ($walletAmount <= 0) {
+                return;
+            }
+
+            $user = User::query()->lockForUpdate()->find($order->user_id);
+
+            if (!$user) {
+                return;
+            }
+
+            $user->wallet = round((float) $user->wallet + $walletAmount, 2);
+            $user->save();
+
+            walletTransaction($user->id, 'refund_order_' . $order->id, $walletAmount, $user->wallet);
+        });
     }
 
     public function error(Order $order, ?string $payment_id = null)
@@ -195,10 +231,7 @@ class MyfatoorahService
             return;
         }
 
-        $order->update([
-            'payment_status' => Order::PAYMENT_FAILED,
-            'status' => Order::STATUS_CANCELLED,
-        ]);
+        $this->failOrder($order);
     }
 
     private function clearCartForUser(int $userId): void

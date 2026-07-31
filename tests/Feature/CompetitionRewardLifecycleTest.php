@@ -21,7 +21,7 @@ class CompetitionRewardLifecycleTest extends TestCase
     {
         return User::query()->create([
             'name' => 'Competition User',
-            'phone' => '9659'.random_int(100000, 999999),
+            'phone' => '9659' . random_int(100000, 999999),
             'wallet' => $wallet,
             'is_active' => true,
             'is_verify' => true,
@@ -133,7 +133,7 @@ class CompetitionRewardLifecycleTest extends TestCase
         $this->assertTrue($allowed->getData(true)['status']);
     }
 
-    public function test_submit_does_not_credit_wallet_until_reward_is_claimed(): void
+    public function test_submit_credits_wallet_and_prevents_a_second_reward_claim(): void
     {
         $user = $this->makeUser();
         [$levelOne] = $this->makeStages();
@@ -153,13 +153,45 @@ class CompetitionRewardLifecycleTest extends TestCase
         ]]);
 
         $this->assertSame(200, $response->getStatusCode());
-        $this->assertSame(0.0, (float) $user->fresh()->wallet);
-        $this->assertFalse($attempt->fresh()->wallet_credited);
-
-        $balance = app(RewardService::class)->claim($user->id, 'level_one');
-
-        $this->assertSame(10.0, $balance);
         $this->assertSame(10.0, (float) $user->fresh()->wallet);
+        $this->assertTrue($attempt->fresh()->wallet_credited);
+        $this->assertTrue(app(RewardService::class)->hasClaimed($user->id, 'level_one'));
+
+        $this->expectException(RewardAlreadyClaimedException::class);
+
+        app(RewardService::class)->claim($user->id, 'level_one');
+    }
+
+    public function test_submit_rejects_duplicate_question_ids_without_saving_partial_answers(): void
+    {
+        $user = $this->makeUser();
+        [$levelOne] = $this->makeStages();
+        [$firstQuestion, $firstAnswer] = $this->addQuestion($levelOne);
+        [$secondQuestion] = $this->addQuestion($levelOne);
+        $attempt = CompetitionAttempt::query()->create([
+            'user_id' => $user->id,
+            'competition_stage_id' => $levelOne->id,
+            'status' => CompetitionAttempt::STATUS_IN_PROGRESS,
+            'total_questions' => 2,
+            'selected_question_ids' => [$firstQuestion->id, $secondQuestion->id],
+            'started_at' => now(),
+        ]);
+
+        $response = app(CompetitionEloquent::class)->submit($attempt->id, $user->id, [
+            [
+                'competition_question_id' => $firstQuestion->id,
+                'competition_answer_id' => $firstAnswer->id,
+            ],
+            [
+                'competition_question_id' => $firstQuestion->id,
+                'competition_answer_id' => $firstAnswer->id,
+            ],
+        ]);
+
+        $this->assertSame(422, $response->getData(true)['statusCode']);
+        $this->assertDatabaseCount('competition_attempt_answers', 0);
+        $this->assertSame(CompetitionAttempt::STATUS_IN_PROGRESS, $attempt->fresh()->status);
+        $this->assertSame(0.0, (float) $user->fresh()->wallet);
     }
 
     public function test_mobile_can_claim_using_the_reward_amount_without_response_changes(): void

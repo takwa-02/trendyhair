@@ -3,7 +3,6 @@
 namespace App\Repositories\Eloquents;
 
 use App\Http\Resources\ProfileResource;
-use App\Jobs\SmsJob;
 use App\Models\Cart;
 use App\Models\CartItem;
 use App\Models\Order;
@@ -11,27 +10,17 @@ use App\Models\OrderItem;
 use App\Models\User;
 use App\Models\WalletTransaction;
 use App\Repositories\Uploader;
-use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 
-
-/**
- *
- */
 class UserEloquent extends Uploader
 {
-
     /**
      * @var \App\Models\User
      */
     private $model;
 
-    /**
-     * @param \App\Models\User $model
-     */
     public function __construct(User $model)
     {
         $this->model = $model;
@@ -59,7 +48,7 @@ class UserEloquent extends Uploader
             $page_number = $page_number - 1;
             $page_number = $page_number > $page_count ? $page_count - 1 : $page_number;
 
-            $users = $query->take($page_size)->skip((int)$page_number * $page_size)->latest()->get();
+            $users = $query->take($page_size)->skip((int) $page_number * $page_size)->latest()->get();
 
             $data = [
                 'data' => ProfileResource::collection($users),
@@ -68,8 +57,9 @@ class UserEloquent extends Uploader
                     'total_pages' => $page_count,
                     'total_items' => $count,
                     'page_size' => intval($page_size),
-                ]
+                ],
             ];
+
             return response_api(true, 200, null, $data);
         } catch (\Exception $e) {
             return response_api(false, 500, $e->getMessage(), []);
@@ -80,6 +70,7 @@ class UserEloquent extends Uploader
     {
         try {
             $user = $this->model->find($id);
+
             return response_api(true, 200, null, new ProfileResource($user));
         } catch (\Exception $e) {
             return response_api(false, 500, $e->getMessage(), []);
@@ -109,14 +100,14 @@ class UserEloquent extends Uploader
             $user = User::create($data);
 
             DB::commit();
-            return response_api(true, 200, __('app.success'),  new ProfileResource($user));
+
+            return response_api(true, 200, __('app.success'), new ProfileResource($user));
         } catch (\Exception $ex) {
             DB::rollBack();
 
             return response_api(false, 422, null, $ex);
         }
     }
-
 
     public function update($request, $user_id = null)
     {
@@ -152,7 +143,7 @@ class UserEloquent extends Uploader
         }
     }
 
-    function changeStatus(array $data, $id)
+    public function changeStatus(array $data, $id)
     {
         $user = $this->model->find($id);
         if (isset($user)) {
@@ -165,7 +156,7 @@ class UserEloquent extends Uploader
         return response_api(false, 422);
     }
 
-    function delete($id)
+    public function delete($id)
     {
         $user = $this->model->findOrFail($id);
 
@@ -183,7 +174,6 @@ class UserEloquent extends Uploader
 
         return response_api(false, 422, null, empObj());
     }
-
 
     // access token
     public function login(bool $accountJustCreated = false)
@@ -211,11 +201,11 @@ class UserEloquent extends Uploader
 
         $user = $this->model->where('phone', request('username', request('phone')))->first();
 
-        if (! $user) {
+        if (!$user) {
             return response_api(false, 422, __('auth.failed'), []);
         }
 
-        if (! $user->is_active) {
+        if (!$user->is_active) {
             return response_api(false, 422, __('app.account_inactive'), []);
         }
 
@@ -231,13 +221,12 @@ class UserEloquent extends Uploader
         }
 
         // Prepare the token object
-        $token = (object)[
+        $token = (object) [
             'token_type' => $token_obj->token_type,
             'expires_in' => $token_obj->expires_in,
             'access_token' => $token_obj->access_token,
             'refresh_token' => $token_obj->refresh_token,
         ];
-
 
         $isAr = \request()->header('lang') == 'ar';
         $message = $accountJustCreated
@@ -252,29 +241,36 @@ class UserEloquent extends Uploader
     }
 
     // refresh token
-    function refreshToken()
+    public function refreshToken()
     {
         $response = Route::dispatch(passportTokenRequest());
 
         $data = json_decode($response->getContent());
-        $statusCode = json_decode($response->getStatusCode());
+        $statusCode = (int) $response->getStatusCode();
 
-        if (isset($data->error))
-            return response_api(false, $statusCode, $data->message, []);
+        if (isset($data->error)) {
+            return response_api(false, $statusCode, $data->message ?? __('auth.failed'), []);
+        }
+
+        // See AdminEloquent::refreshToken() — `isset($data->error)` is also
+        // false when $data is null, so this fell through and dereferenced
+        // null, turning a failed refresh into a 500.
+        if (!$data || !isset($data->access_token)) {
+            return response_api(false, 401, __('auth.failed'), []);
+        }
+
         return response_api(true, 200, null, [
-            'token_type' => $data->token_type,
-            'expires_in' => $data->expires_in,
+            'token_type' => $data->token_type ?? 'Bearer',
+            'expires_in' => $data->expires_in ?? null,
             'access_token' => $data->access_token,
-            'refresh_token' => $data->refresh_token,
+            'refresh_token' => $data->refresh_token ?? null,
         ]);
     }
-
 
     public function profile()
     {
         return response_api(true, 200, null, new ProfileResource(authApi()));
     }
-
 
     public function postLogin($request)
     {
@@ -285,12 +281,12 @@ class UserEloquent extends Uploader
         if ($user) {
             // Handle login via the AppLoginRepository
             \request()->merge(['username' => $request->phone]);
+
             return $this->login();
         }
 
         return response_api(false, 404, __('app.phone_not_exist'), empObj());
     }
-
 
     public function register($request)
     {
@@ -315,7 +311,7 @@ class UserEloquent extends Uploader
             $response = $this->login(true);
             $payload = json_decode($response->getContent(), true);
 
-            if (! ($payload['status'] ?? false)) {
+            if (!($payload['status'] ?? false)) {
                 DB::rollBack();
 
                 return $response;
@@ -331,14 +327,12 @@ class UserEloquent extends Uploader
         }
     }
 
-
-
     public function softDelete($user_id = null)
     {
         $user_id = (int) ($user_id ?? authApiId());
         $user = \request()->user() ?? $this->model->newQuery()->find($user_id);
 
-        if (! $user || (int) $user->id !== $user_id) {
+        if (!$user || (int) $user->id !== $user_id) {
             return response_api(false, 404, __('app.user_not_found'), empObj());
         }
 
@@ -377,10 +371,10 @@ class UserEloquent extends Uploader
 
             $updates = [];
             if ($phone !== null && $phone !== '') {
-                $updates['phone'] = $phone.'_'.$user_id.'_d';
+                $updates['phone'] = $phone . '_' . $user_id . '_d';
             }
             if ($email !== null && $email !== '') {
-                $updates['email'] = $email.'_'.$user_id.'_d';
+                $updates['email'] = $email . '_' . $user_id . '_d';
             }
             if ($updates !== []) {
                 $user->update($updates);
@@ -408,9 +402,6 @@ class UserEloquent extends Uploader
     }
 
     /**
-     * @param $user_id
-     *
-     * @return \Illuminate\Http\JsonResponse
      * @throws \Psr\Container\ContainerExceptionInterface
      * @throws \Psr\Container\NotFoundExceptionInterface
      */

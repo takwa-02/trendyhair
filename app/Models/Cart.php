@@ -2,11 +2,11 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
-use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Cart extends Model
 {
@@ -100,7 +100,13 @@ class Cart extends Model
 
         $this->subtotal = $subtotal;
         $this->discount_amount = $discountAmount;
-        $this->total_amount = $subtotal - $discountAmount - $this->coupon_discount + $this->tax_amount + $this->shipping_amount;
+
+        // $subtotal is already built from discounted_price above, so the item
+        // discount is ALREADY excluded from it. Subtracting $discountAmount
+        // here as well took it off twice and undercharged every discounted
+        // cart. $discount_amount is retained purely as a display figure
+        // ("you saved X"); only the coupon still has to come off the total.
+        $this->total_amount = $subtotal - $this->coupon_discount + $this->tax_amount + $this->shipping_amount;
 
         return $this;
     }

@@ -15,18 +15,21 @@ use Illuminate\Http\Request;
 use Tests\TestCase;
 
 /**
- * Characterisation tests for cart/order pricing. These document CURRENT
- * behaviour including the double-discount defect.
+ * Regression tests for cart/order pricing.
+ *
+ * These previously documented a double-discount defect: `subtotal` was built
+ * from the already-discounted price and then had `discount_amount` subtracted
+ * from it a second time. They now assert the corrected arithmetic.
  */
 class CartPricingTest extends TestCase
 {
     use RefreshDatabase;
 
     /**
-     * Cart::calculateTotals() builds `subtotal` from the ALREADY discounted
-     * price, then subtracts `discount_amount` from it again.
+     * `subtotal` is net of the item discount, so the total must equal it —
+     * the discount must not come off twice.
      */
-    public function test_cart_total_double_subtracts_the_item_discount(): void
+    public function test_cart_total_applies_the_item_discount_exactly_once(): void
     {
         $product = Product::query()->create([
             'price' => 100,
@@ -53,16 +56,18 @@ class CartPricingTest extends TestCase
 
         // subtotal already reflects the discount...
         $this->assertSame(80.0, (float) $cart->subtotal);
+
+        // ...and discount_amount survives as a display-only "you saved" figure.
         $this->assertSame(20.0, (float) $cart->discount_amount);
 
-        // ...but total subtracts the 20 a second time. Correct value is 80.
-        $this->assertSame(60.0, (float) $cart->total_amount, 'the 20 discount is applied twice');
+        // The total is the discounted price, not the discount taken twice.
+        $this->assertSame(80.0, (float) $cart->total_amount, 'discount must be applied once');
     }
 
     /**
-     * The same double-subtraction reaches the order the customer is charged.
+     * The corrected arithmetic reaches the order the customer is charged.
      */
-    public function test_order_total_undercharges_for_discounted_items(): void
+    public function test_order_charges_the_discounted_price(): void
     {
         $user = User::query()->create([
             'name' => 'B', 'phone' => '96513', 'wallet' => 0, 'is_active' => true, 'is_verify' => true,
@@ -102,7 +107,7 @@ class CartPricingTest extends TestCase
 
         $order = Order::query()->latest('id')->first();
 
-        // Customer should pay 80 (the discounted price). They are charged 60.
-        $this->assertSame(60.0, (float) $order->total, 'order undercharges by the discount amount');
+        // Customer pays 80 — the discounted price, charged once.
+        $this->assertSame(80.0, (float) $order->total, 'order charges the discounted price');
     }
 }

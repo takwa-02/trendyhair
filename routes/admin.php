@@ -1,8 +1,7 @@
 <?php
 
-use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api;
-
+use Illuminate\Support\Facades\Route;
 
 Route::group([
     'prefix' => '/v1/admin',
@@ -109,6 +108,16 @@ Route::group([
             Route::put('{id}', [Api\Dashboard\UserController::class, 'update']);
             Route::delete('{id}', [Api\Dashboard\UserController::class, 'destroy']);
         });
+
+        // Read-only wallet ledger for the dashboard wallets screen.
+        Route::get('wallet-transactions', [Api\Dashboard\WalletTransactionController::class, 'index']);
+
+        // Headline figures for the dashboard home tiles.
+        Route::get('statistics', [Api\Dashboard\StatisticController::class, 'index']);
+
+        // Settings key/value store (content + competition rules).
+        Route::get('settings', [Api\Dashboard\SettingController::class, 'index']);
+        Route::put('settings', [Api\Dashboard\SettingController::class, 'update']);
 
         Route::prefix('orders')->group(function () {
             Route::get('/', [Api\Dashboard\OrderController::class, 'index']);

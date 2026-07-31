@@ -6,10 +6,9 @@ use Illuminate\Support\Facades\Route;
 Route::get('tap/success', [\App\Http\Controllers\Payment\WebhookController::class, 'success'])->name('payment.success');
 Route::get('tap/error', [\App\Http\Controllers\Payment\WebhookController::class, 'error'])->name('payment.error');
 
-
 Route::group(['prefix' => 'v1', 'middleware' => [\App\Http\Middleware\Localization::class]], function () {
     Route::post('lookups', [Api\HomeController::class, 'getLookUps']);
-        Route::get('shopify/products-test', [Api\HomeController::class, 'shopifyProductsTest']);
+    Route::get('shopify/products-test', [Api\HomeController::class, 'shopifyProductsTest']);
     Route::get('shopify/collections-test', [Api\HomeController::class, 'shopifyCollectionsTest']);
     Route::get('shopify/product-collections-test/{productId}', [Api\HomeController::class, 'shopifyProductCollectionsTest']);
     Route::post('shopify/sync-categories', [Api\HomeController::class, 'syncShopifyCategories']);
@@ -70,6 +69,9 @@ Route::group(['prefix' => 'v1', 'middleware' => [\App\Http\Middleware\Localizati
             Route::get('/', [Api\RewardController::class, 'index']);
             Route::post('/', [Api\RewardController::class, 'claim']);
         });
+
+        // The signed-in customer's own wallet ledger, for the wallet screen.
+        Route::get('wallet-transactions', [Api\WalletTransactionController::class, 'index']);
 
         // Cart
         Route::group(['prefix' => 'order'], function () {
