@@ -15,6 +15,7 @@ use Carbon\Carbon;
 use Exception;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class CompetitionEloquent
 {
@@ -243,8 +244,23 @@ class CompetitionEloquent
             }
 
             $total = $questions->count();
-            $prizeEarned = $total > 0
-                ? round(((float) $stage->prize) * ($correct / $total), 3)
+
+            // A stage pays out once. Replays are still allowed (the cooldown
+            // governs those) but they no longer credit the wallet — otherwise
+            // the easiest stage could be re-won every cooldown period forever.
+            // `wallet_credited` was already being written here; it was simply
+            // never read back, so nothing enforced the limit.
+            $alreadyPaid = CompetitionAttempt::query()
+                ->where('user_id', $userId)
+                ->where('competition_stage_id', $stage->id)
+                ->where('wallet_credited', true)
+                ->where('id', '!=', $attempt->id)
+                ->exists();
+
+            // Rounded to 2dp to match users.wallet decimal(10,2); rounding to 3
+            // made the ledger disagree with the balance it claimed to record.
+            $prizeEarned = ($total > 0 && ! $alreadyPaid)
+                ? round(((float) $stage->prize) * ($correct / $total), 2)
                 : 0;
 
             $attempt->update([
@@ -260,7 +276,7 @@ class CompetitionEloquent
             if ($prizeEarned > 0) {
                 $user = User::lockForUpdate()->find($userId);
                 $balanceBefore = (float) $user->wallet;
-                $user->wallet = $balanceBefore + $prizeEarned;
+                $user->wallet = round($balanceBefore + $prizeEarned, 2);
                 $user->save();
 
                 walletTransaction(
@@ -285,7 +301,15 @@ class CompetitionEloquent
         } catch (Exception $e) {
             DB::rollBack();
 
-            return response_api(false, 500, $e->getMessage(), []);
+            // Raw messages leaked SQL (e.g. the duplicate-key error raised when
+            // the same question is submitted twice) straight to the client.
+            Log::error('Competition submit failed', [
+                'attempt_id' => $attemptId,
+                'user_id' => $userId,
+                'message' => $e->getMessage(),
+            ]);
+
+            return response_api(false, 500, __('app.something_went_wrong'), empObj());
         }
     }
 

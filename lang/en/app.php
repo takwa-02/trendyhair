@@ -113,4 +113,5 @@ return [
     'competition_insufficient_active_questions' => 'Not enough active questions for this stage. Add more questions or lower stage_number_of_questions.',
     'reward_already_claimed' => 'You have already claimed this reward.',
     'reward_not_earned' => 'You have not met the requirements for this reward yet.',
+    'something_went_wrong' => 'Something went wrong. Please try again.',
 ];

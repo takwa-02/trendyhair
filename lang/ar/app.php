@@ -111,4 +111,5 @@ return [
     'competition_insufficient_active_questions' => 'لا يوجد عدد كافٍ من الأسئلة النشطة لهذه المرحلة. أضف أسئلة أو قلّل stage_number_of_questions.',
     'reward_already_claimed' => 'لقد حصلت على هذه المكافأة من قبل.',
     'reward_not_earned' => 'لم تستوفِ متطلبات هذه المكافأة بعد.',
+    'something_went_wrong' => 'حدث خطأ ما. يرجى المحاولة مرة أخرى.',
 ];

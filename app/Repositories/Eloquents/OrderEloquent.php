@@ -13,6 +13,7 @@ use App\Services\Shopify\ShopifyInventoryService;
 use Exception;
 use App\Repositories\Uploader;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class OrderEloquent extends Uploader
 {
@@ -176,41 +177,74 @@ class OrderEloquent extends Uploader
             return response_api(false, 422, 'Invalid payment_type.', empObj());
         }
 
-        $walletAmount = 0;
-        if ($request->use_wallet) {
-            $walletAmount = min($cart->total_amount, $user->wallet);
-            if ($walletAmount < $cart->total_amount && $paymentType === Order::PAYMENT_WALLET) {
-                return response_api(false, 400, 'Insufficient wallet balance for full payment.', empObj());
-            }
-        }
-
         $city = City::find($request->city_id);
 
-
-        // Calculate total manually
-        $subtotal = $cart->subtotal;
-        $discount = $cart->discount_amount + $cart->coupon_discount;
-        $deliveryCost = $city->delivery_cost;
-
-        // Calculate final total
-        $total = max(0, $subtotal - $discount + $deliveryCost - $walletAmount);
-
-        if ($total < 0) {
-            $total = 0;
+        if (! $city) {
+            return response_api(false, 422, 'Invalid city_id.', empObj());
         }
+
+        // `use_wallet` arrives as raw input, so "false"/"0" must not read as true.
+        $useWallet = filter_var($request->use_wallet, FILTER_VALIDATE_BOOLEAN);
 
         DB::beginTransaction();
 
         try {
+            // Balance is read under a row lock, and ONE figure drives both the
+            // discount and the debit. The old bug was not that the client sent
+            // an amount, it was that the discount used the real balance while
+            // the debit was gated on the client's figure — so `wallet_amount: 0`
+            // bought a free discount. Here the client's value can only ever
+            // reduce the amount (the cart offers a partial-redemption slider),
+            // never raise it above the real balance.
+            $lockedUser = User::query()->lockForUpdate()->find($user->id);
+
+            $subtotal = (float) $cart->subtotal;
+            $discount = (float) $cart->coupon_discount;
+            $deliveryCost = (float) $city->delivery_cost;
+
+            // Payable before the wallet is applied — the wallet may cover
+            // delivery too, so it is capped against this, not against subtotal.
+            $payable = max(0, $subtotal - $discount + $deliveryCost);
+
+            $walletAmount = 0.0;
+
+            if ($useWallet) {
+                $available = min($payable, (float) $lockedUser->wallet);
+
+                // Business rule the apps already assume but nobody enforced
+                // server-side. Null keeps the previous uncapped behaviour.
+                $cap = config('rewards.max_wallet_redemption_per_order');
+                if ($cap !== null) {
+                    $available = min($available, (float) $cap);
+                }
+
+                // Absent means "use as much as applies"; present means "use at
+                // most this much". Negative input is floored at 0.
+                $requested = $request->has('wallet_amount')
+                    ? max(0.0, (float) $request->wallet_amount)
+                    : $available;
+
+                $walletAmount = round(min($available, $requested), 2);
+            }
+
+            if ($paymentType === Order::PAYMENT_WALLET && $walletAmount < $payable) {
+                DB::rollBack();
+
+                return response_api(false, 400, 'Insufficient wallet balance for full payment.', empObj());
+            }
+
+            $total = round(max(0, $payable - $walletAmount), 2);
+
             $order = $this->model->create([
                 'user_id' => $user->id,
                 'governorate_id' => $request->governorate_id,
                 'city_id' => $request->city_id,
-                'subtotal' => $cart->subtotal,
-                'discount' => $cart->discount_amount + $cart->coupon_discount,
-                'delivery_cost' => $city->delivery_cost,
-                'use_wallet' => $request->use_wallet ?? false,
-                'wallet_amount' => $request->use_wallet ? $request->wallet_amount : 0,
+                'subtotal' => $subtotal,
+                'discount' => $discount,
+                'delivery_cost' => $deliveryCost,
+                'use_wallet' => $useWallet,
+                // The applied amount, not what the client asked for.
+                'wallet_amount' => $walletAmount,
                 'payment_type' => $paymentType,
                 'payment_status' => $paymentType === Order::PAYMENT_CASH ? Order::PAYMENT_PAID : Order::PAYMENT_PENDING,
                 'status' => Order::STATUS_PENDING,
@@ -232,20 +266,20 @@ class OrderEloquent extends Uploader
                 ]);
             }
 
-            if ($order->wallet_amount > 0) {
-                if ($order->payment_type == 'cash') {
-                    $wallet_transaction = $user->wallet;
-                    $deductible_amount = min($order->subtotal, $user->wallet, $order->wallet_amount);
-                    walletTransaction($user->id, 'payment_order', -$deductible_amount, $wallet_transaction);
-                    $user->wallet -= $deductible_amount;
-                    $user->save();
-                } elseif ($order->payment_type == 'wallet') {
-                    $wallet_transaction = $user->wallet;
-                    $deductible_amount = min($order->subtotal, $user->wallet, $order->wallet_amount);
-                    walletTransaction($user->id, 'payment_order', -$deductible_amount, $wallet_transaction);
-                    $user->wallet -= $deductible_amount;
-                    $user->save();
-                }
+            // Debit now, for every payment type, not just cash/wallet.
+            //
+            // The debit used to be deferred to the MyFatoorah callback for card
+            // payments. That let a user open several pending card orders that
+            // each discounted against the same balance; the callback then
+            // capped each debit at whatever was left, so all but the first kept
+            // their discount for free. Debiting at creation and refunding on
+            // failure keeps one order's discount tied to one order's money.
+            if ($walletAmount > 0) {
+                $balanceBefore = (float) $lockedUser->wallet;
+                $lockedUser->wallet = round($balanceBefore - $walletAmount, 2);
+                $lockedUser->save();
+
+                walletTransaction($user->id, 'payment_order', -$walletAmount, $lockedUser->wallet);
             }
 
             $paymentUrl = null;
@@ -281,7 +315,14 @@ class OrderEloquent extends Uploader
             // return response_api(true, 200, null, $order);
         } catch (\Exception $e) {
             DB::rollBack();
-            return response_api(false, 500, $e->getMessage(), []);
+
+            // The raw message used to go to the client, leaking SQL and paths.
+            Log::error('Order store failed', [
+                'user_id' => $user->id,
+                'message' => $e->getMessage(),
+            ]);
+
+            return response_api(false, 500, 'Could not place the order. Please try again.', empObj());
         }
     }
 
