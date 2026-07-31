@@ -6,13 +6,13 @@ use App\Http\Resources\ProfileResource;
 use App\Jobs\SmsJob;
 use App\Models\Cart;
 use App\Models\CartItem;
-use App\Models\FcmToken;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\User;
 use App\Models\WalletTransaction;
 use App\Repositories\Uploader;
 use Carbon\Carbon;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
@@ -272,7 +272,7 @@ class UserEloquent extends Uploader
 
     public function profile()
     {
-        return response_api(true, 200, null, new ProfileResource(auth()->user()));
+        return response_api(true, 200, null, new ProfileResource(authApi()));
     }
 
 
@@ -414,45 +414,14 @@ class UserEloquent extends Uploader
      * @throws \Psr\Container\ContainerExceptionInterface
      * @throws \Psr\Container\NotFoundExceptionInterface
      */
-    public function logout($user_id = null)
+    public function logout($user_id = null): JsonResponse
     {
-        // Determine the user ID and revoke the token
         $user_id = $user_id ?? authApiId();
-        $user = \request()->user();
-
-        // Revoke the user's current access token
-        if ($user) {
-            $user->token()->revoke();
-        }
 
         if ($user_id) {
             $this->revokePassportTokensForUser((int) $user_id);
         }
 
-        // Reset device token status
-        // $device_reset = false;
-
-        // Update FCM token status based on provided device info
-        $device_reset = FcmToken::where('user_id', $user_id)
-            ->when(\request()->filled('device_id'), function ($query) {
-                $query->where('device_id', \request()->get('device_id'));
-            })
-            ->when(\request()->filled('device_type'), function ($query) {
-                $query->where('device_type', \request()->get('device_type'));
-            })
-            ->update(['status' => 'off']);
-
-        // If no specific device info provided, reset status for all FCM tokens of 'cooker' or 'customer' type
-        if (!$device_reset) {
-            $device_reset = FcmToken::where('user_id', $user_id)->update(['status' => 'off']);
-        }
-
-        // Return appropriate response based on success
-        return response_api(
-            $device_reset,
-            $device_reset ? 200 : 422,
-            $device_reset ? __('app.logout_success') : __('app.logout_failed'),
-            empObj()
-        );
+        return response_api(true, 200, __('app.logout_success'), empObj());
     }
 }

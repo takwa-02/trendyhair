@@ -2,6 +2,8 @@
 
 namespace App\Services\Rewards;
 
+use App\Models\CompetitionAttempt;
+use App\Models\CompetitionStage;
 use App\Models\RewardClaim;
 use App\Models\User;
 use App\Services\Rewards\Exceptions\RewardAlreadyClaimedException;
@@ -36,6 +38,10 @@ class RewardService
                     throw new RewardNotEarnedException;
                 }
 
+                if ($this->hasClaimed($user->id, $level)) {
+                    throw new RewardAlreadyClaimedException;
+                }
+
                 RewardClaim::create([
                     'user_id' => $user->id,
                     'level' => $level,
@@ -61,9 +67,19 @@ class RewardService
      */
     public function hasClaimed(int $userId, string $level): bool
     {
-        return RewardClaim::query()
+        if (RewardClaim::query()
             ->where('user_id', $userId)
             ->where('level', $level)
+            ->exists()) {
+            return true;
+        }
+
+        $stage = $this->stageForLevel($level);
+
+        return $stage !== null && CompetitionAttempt::query()
+            ->where('user_id', $userId)
+            ->where('competition_stage_id', $stage->id)
+            ->where('wallet_credited', true)
             ->exists();
     }
 
@@ -76,11 +92,6 @@ class RewardService
     public function statusFor(int $userId): array
     {
         $user = User::query()->findOrFail($userId);
-        $claimed = RewardClaim::query()
-            ->where('user_id', $userId)
-            ->pluck('level')
-            ->all();
-
         $levels = [];
 
         foreach ((array) config('rewards.levels', []) as $level => $amount) {
@@ -88,7 +99,7 @@ class RewardService
                 'level' => $level,
                 'amount' => (float) $amount,
                 'earned' => $this->hasEarned($user, $level),
-                'claimed' => in_array($level, $claimed, true),
+                'claimed' => $this->hasClaimed($userId, $level),
             ];
         }
 
@@ -121,7 +132,34 @@ class RewardService
      */
     private function hasEarned(User $user, string $level): bool
     {
-        return true;
+        $stage = $this->stageForLevel($level);
+
+        if ($stage === null) {
+            return false;
+        }
+
+        return CompetitionAttempt::query()
+            ->where('user_id', $user->id)
+            ->where('competition_stage_id', $stage->id)
+            ->where('status', CompetitionAttempt::STATUS_COMPLETED)
+            ->where('total_questions', '>', 0)
+            ->whereColumn('correct_answers', '>=', 'total_questions')
+            ->exists();
+    }
+
+    private function stageForLevel(string $level): ?CompetitionStage
+    {
+        $levelIndex = array_search($level, array_keys((array) config('rewards.levels', [])), true);
+
+        if ($levelIndex === false) {
+            return null;
+        }
+
+        return CompetitionStage::query()
+            ->orderBy('sort_by')
+            ->orderBy('id')
+            ->offset($levelIndex)
+            ->first();
     }
 
     private function amountForLevel(string $level): float

@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Models\CompetitionAttempt;
+use App\Models\CompetitionStage;
 use App\Models\RewardClaim;
 use App\Models\User;
 use App\Services\Rewards\Exceptions\RewardAlreadyClaimedException;
@@ -24,9 +26,45 @@ class RewardClaimTest extends TestCase
         ]);
     }
 
+    private function earnLevel(User $user, string $level): void
+    {
+        $levels = array_keys(config('rewards.levels'));
+
+        foreach ($levels as $index => $configuredLevel) {
+            CompetitionStage::query()->firstOrCreate(
+                ['sort_by' => $index + 1],
+                [
+                    'name' => $configuredLevel,
+                    'status' => CompetitionStage::STATUS_ACTIVE,
+                    'question_time' => 60,
+                    'prize' => config("rewards.levels.{$configuredLevel}"),
+                ]
+            );
+        }
+
+        $stage = CompetitionStage::query()
+            ->orderBy('sort_by')
+            ->orderBy('id')
+            ->offset(array_search($level, $levels, true))
+            ->firstOrFail();
+
+        CompetitionAttempt::query()->create([
+            'user_id' => $user->id,
+            'competition_stage_id' => $stage->id,
+            'status' => CompetitionAttempt::STATUS_COMPLETED,
+            'correct_answers' => 1,
+            'total_questions' => 1,
+            'prize_earned' => $stage->prize,
+            'wallet_credited' => false,
+            'started_at' => now()->subMinute(),
+            'completed_at' => now(),
+        ]);
+    }
+
     public function test_first_claim_credits_the_configured_amount(): void
     {
         $user = $this->makeUser(5);
+        $this->earnLevel($user, 'level_three');
 
         $balance = app(RewardService::class)->claim($user->id, 'level_three');
 
@@ -41,6 +79,7 @@ class RewardClaimTest extends TestCase
     public function test_second_claim_of_same_level_is_rejected_and_does_not_credit(): void
     {
         $user = $this->makeUser(0);
+        $this->earnLevel($user, 'level_three');
         $service = app(RewardService::class);
 
         $service->claim($user->id, 'level_three');
@@ -59,6 +98,7 @@ class RewardClaimTest extends TestCase
     public function test_repeated_claims_cannot_farm_the_wallet(): void
     {
         $user = $this->makeUser(0);
+        $this->earnLevel($user, 'level_three');
         $service = app(RewardService::class);
 
         for ($i = 0; $i < 10; $i++) {
@@ -77,6 +117,10 @@ class RewardClaimTest extends TestCase
         $user = $this->makeUser(0);
         $service = app(RewardService::class);
 
+        $this->earnLevel($user, 'level_one');
+        $this->earnLevel($user, 'level_two');
+        $this->earnLevel($user, 'level_three');
+
         $service->claim($user->id, 'level_one');
         $service->claim($user->id, 'level_two');
         $balance = $service->claim($user->id, 'level_three');
@@ -87,6 +131,7 @@ class RewardClaimTest extends TestCase
     public function test_wallet_ledger_records_the_post_credit_balance(): void
     {
         $user = $this->makeUser(100);
+        $this->earnLevel($user, 'level_one');
 
         app(RewardService::class)->claim($user->id, 'level_one');
 

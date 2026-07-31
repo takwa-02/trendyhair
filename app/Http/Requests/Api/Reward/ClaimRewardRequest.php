@@ -26,4 +26,26 @@ class ClaimRewardRequest extends CustomFormRequest
             ],
         ];
     }
+
+    protected function prepareForValidation(): void
+    {
+        $level = $this->input('level');
+        $configuredLevels = (array) config('rewards.levels', []);
+
+        if (is_string($level) && array_key_exists($level, $configuredLevels)) {
+            return;
+        }
+
+        if (! is_numeric($level)) {
+            return;
+        }
+
+        foreach ($configuredLevels as $levelKey => $amount) {
+            if ((float) $level === (float) $amount) {
+                $this->merge(['level' => $levelKey]);
+
+                return;
+            }
+        }
+    }
 }

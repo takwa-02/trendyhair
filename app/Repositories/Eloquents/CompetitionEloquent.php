@@ -122,6 +122,10 @@ class CompetitionEloquent
                 ]);
             }
 
+            if (! $this->hasCompletedPreviousStages($userId, $stage)) {
+                return response_api(false, 422, __('app.reward_not_earned'), empObj());
+            }
+
             $cooldown = $this->cooldownResponse($userId);
             if ($cooldown) {
                 return $cooldown;
@@ -255,32 +259,13 @@ class CompetitionEloquent
                 'completed_at' => now(),
             ]);
 
-            $walletBalance = null;
-
-            if ($prizeEarned > 0) {
-                $user = User::lockForUpdate()->find($userId);
-                $balanceBefore = (float) $user->wallet;
-                $user->wallet = $balanceBefore + $prizeEarned;
-                $user->save();
-
-                walletTransaction(
-                    $user->id,
-                    'competition_prize_stage_'.$stage->id,
-                    $prizeEarned,
-                    $user->wallet
-                );
-
-                $attempt->update(['wallet_credited' => true]);
-                $walletBalance = (float) $user->wallet;
-            }
-
             DB::commit();
 
             $attempt->load(['stage', 'answers']);
 
             return response_api(true, 200, __('app.competition_completed'), [
                 'attempt' => new CompetitionAttemptResource($attempt),
-                'wallet_balance' => $walletBalance ?? (float) User::find($userId)?->wallet,
+                'wallet_balance' => (float) User::find($userId)?->wallet,
             ]);
         } catch (Exception $e) {
             DB::rollBack();
@@ -361,6 +346,37 @@ class CompetitionEloquent
         $minutes = (int) settingByKey('competition_interval_minutes');
 
         return $minutes > 0 ? $minutes : 60;
+    }
+
+    private function hasCompletedPreviousStages(int $userId, CompetitionStage $stage): bool
+    {
+        $previousStageIds = CompetitionStage::query()
+            ->where(function ($query) use ($stage) {
+                $query->where('sort_by', '<', $stage->sort_by)
+                    ->orWhere(function ($query) use ($stage) {
+                        $query->where('sort_by', $stage->sort_by)
+                            ->where('id', '<', $stage->id);
+                    });
+            })
+            ->orderBy('sort_by')
+            ->orderBy('id')
+            ->pluck('id');
+
+        foreach ($previousStageIds as $previousStageId) {
+            $completed = CompetitionAttempt::query()
+                ->where('user_id', $userId)
+                ->where('competition_stage_id', $previousStageId)
+                ->where('status', CompetitionAttempt::STATUS_COMPLETED)
+                ->where('total_questions', '>', 0)
+                ->whereColumn('correct_answers', '>=', 'total_questions')
+                ->exists();
+
+            if (! $completed) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function cooldownResponse(int $userId)
