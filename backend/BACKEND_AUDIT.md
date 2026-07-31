@@ -928,6 +928,321 @@ Code Quality / Tooling
 
 ---
 
+---
+
+# Appendix A: Point / Wallet System — Full Review
+
+*Added 2026-07-30 following a dedicated end-to-end review of the earn → store → spend economy. Every claim below is verified by an executable test or a direct code/route/schema check — none are inferred.*
+
+## A.1 How the economy actually works
+
+There is **no separate "points" currency**. The only balance is `users.wallet` — `decimal(10,2)` — which is real money at checkout. The ledger is `wallet_transactions` (`action`, `cost`, `balance`).
+
+**Complete list of credit paths** (verified by grepping every write to `wallet`):
+
+| # | Path | Location | State |
+|---|---|---|---|
+| 1 | Competition prize | `CompetitionEloquent::submit()` :260-275 | Works, correctly guarded |
+| 2 | Reward level claim | `RewardService::claim()` | Fixed 2026-07-30 (Issue #29); eligibility still undefined |
+
+**Complete list of debit paths:**
+
+| # | Path | Location | State |
+|---|---|---|---|
+| 1 | Order placement (cash / wallet) | `OrderEloquent::store()` :235-249 | **Broken — see A.3** |
+| 2 | Order payment confirmed (gateway) | `MyfatoorahService::validate()` :137-144 | Same defect as above |
+
+## A.2 Answering questions does **not** award anything
+
+The expectation that "answering a question gives points" is **not implemented**. This is a feature gap, not a bug in existing code.
+
+Verified three independent ways:
+
+1. **Routes** — `php artisan route:list` shows exactly one customer-facing question route: `GET /api/v1/questions/random`. There is no submit, answer, or check endpoint.
+2. **Controller** — `QuestionController` has exactly one public method, `random()`. (`rewardsClaim()` was the only other one; it has been removed as part of Fix #25.)
+3. **Credit paths** — no wallet write anywhere in the codebase references questions or answers. The two credit paths are the competition and the level claim, both listed above.
+
+The `questions` and `answers` tables, the `is_correct` column, the admin CRUD, and `QuestionResource` all exist — so the data model is ready, but nothing consumes an answer or scores it.
+
+Note this is a **separate system** from the competition (`competition_questions` / `competition_answers` / `competition_attempts`), which *does* score answers and pay prizes. If the intent is "answer a question → earn," that behaviour exists only inside the competition flow.
+
+## A.3 Issue #30: Wallet discount applied without debiting the wallet — **exploitable**
+
+### Location
+- `app/Repositories/Eloquents/OrderEloquent.php:213` (the defect), with :179-196 and :235-249 as context
+- Same pattern in `app/Services/Payment/MyfatoorahService.php:140`
+
+### Problem
+The server computes the wallet credit correctly, then throws it away and stores the **client's** figure instead:
+
+```php
+$walletAmount = 0;
+if ($request->use_wallet) {
+    $walletAmount = min($cart->total_amount, $user->wallet);   // :181  server-computed, capped
+}
+...
+$total = max(0, $subtotal - $discount + $deliveryCost - $walletAmount);   // :196  uses SERVER value
+
+$order = $this->model->create([
+    ...
+    'wallet_amount' => $request->use_wallet ? $request->wallet_amount : 0,   // :213  uses CLIENT value
+    'total' => $total,
+]);
+
+if ($order->wallet_amount > 0) {          // :235  gated on the CLIENT value
+    // ... deduct from user->wallet
+}
+```
+
+The order total is reduced by the **server-computed** amount, but the deduction is gated on the **client-supplied** `wallet_amount`. Sending `use_wallet=true` with `wallet_amount=0` (or simply omitting it) takes the discount and skips the debit entirely.
+
+There is no validation to prevent this: `OrderController::store()` accepts a plain `Request` — see Issue #32.
+
+### Proof
+`tests/Feature/WalletSpendTest.php`, all passing:
+
+- `test_use_wallet_with_zero_wallet_amount_discounts_without_debiting` — wallet 40, cart 100 → order total **60**, wallet still **40**.
+- `test_exploit_is_repeatable_across_orders` — three consecutive orders, each totalling 60, wallet still 40 at the end.
+- `test_honest_wallet_amount_does_debit` — the same flow with a truthful `wallet_amount` correctly debits to 0.
+
+**Impact:** a user needs only a non-zero balance — legitimately earned — to receive that discount on **every order, indefinitely**. The balance is never consumed. This is more severe than Issue #29: it requires no fabricated balance and no unusual request, just one field set to zero. Direct, unbounded revenue loss.
+
+### Severity
+**Critical**
+
+### Category
+Security / Business Logic
+
+---
+
+## A.4 Issue #31: Item discounts are subtracted twice, undercharging every discounted order
+
+### Location
+- `app/Models/Cart.php:88-103` (`calculateTotals()`)
+- `app/Repositories/Eloquents/OrderEloquent.php:191-196`
+
+### Problem
+`calculateTotals()` builds `subtotal` from the **already discounted** unit price, and separately accumulates the saving into `discount_amount`:
+
+```php
+$itemTotal = $item->quantity * ($item->discounted_price ?? $item->unit_price);   // discounted
+$subtotal += $itemTotal;
+
+if ($item->discounted_price) {
+    $discountAmount += ($item->quantity * $item->unit_price) - $itemTotal;       // the saving
+}
+
+$this->total_amount = $subtotal - $discountAmount - $this->coupon_discount + ...;  // subtracts it AGAIN
+```
+
+`OrderEloquent::store()` repeats the same mistake independently at :191-196.
+
+`CartEloquent::addItem()` populates `discounted_price` straight from `$resolvedProduct->discounted_price`, so this triggers for every product that has a discount set — the common case, not an edge case.
+
+### Proof
+`tests/Feature/CartPricingTest.php`, both passing. Product priced 100, discounted to 80, quantity 1:
+
+- `test_cart_total_double_subtracts_the_item_discount` — `subtotal` 80, `discount_amount` 20, `total_amount` **60** (should be 80).
+- `test_order_total_undercharges_for_discounted_items` — the order the customer is charged records `total` **60**.
+
+**Impact:** every discounted item is undercharged by exactly its discount. A product marked down from 100 to 80 sells for 60 — the markdown is applied twice. Silent, systematic revenue loss on the entire discounted catalogue, independent of any user action.
+
+### Severity
+**Critical**
+
+### Category
+Business Logic / Correctness
+
+---
+
+## A.5 Issue #32: Order creation has no validation at all
+
+### Location
+- `app/Http/Controllers/Api/OrderController.php:24` — `store(Request $request)`
+- `app/Http/Requests/Api/Order/StoreOrderRequest.php`
+
+### Problem
+Three compounding faults:
+
+1. **The FormRequest is never used.** `OrderController::store()` type-hints a plain `Illuminate\Http\Request`. A codebase-wide search finds `StoreOrderRequest` referenced nowhere but its own class declaration.
+2. **Its namespace does not match its path.** The file sits at `app/Http/Requests/Api/Order/` but declares `namespace App\Http\Requests\Api\Cart;`, so PSR-4 could not autoload it from that location regardless.
+3. **Its rules are syntactically wrong.** They use commas where Laravel expects pipes:
+   ```php
+   'governorate_id' => 'required,exists:governorates,id',   // should be required|exists:...
+   ```
+   Laravel splits rule strings on `|`, so this parses as a single unknown rule. Wiring the class up as-is would throw rather than validate.
+
+**Impact:** `governorate_id`, `city_id`, `payment_type`, `use_wallet`, `wallet_amount`, and `notes` all reach the database unvalidated. This is what makes Issue #30 trivially exploitable, and it is also why `City::find($request->city_id)` at :187 can return `null` and fatal at `$city->delivery_cost` on :193 for any bad `city_id`.
+
+### Severity
+**High**
+
+### Category
+Security / Laravel Best Practice
+
+---
+
+## A.6 Issue #33: Correct answers are exposed by the public questions endpoint
+
+### Location
+- `app/Http/Resources/AnswerResource.php:20`
+
+### Problem
+```php
+'is_correct' => (bool) $this->is_correct,
+```
+
+`GET /api/v1/questions/random` returns `QuestionResource`, which embeds `AnswerResource::collection($this->answers)` — so the response tells the client which answer is correct.
+
+**Scope check:** the competition path is **not** affected. Every public competition endpoint uses `CompetitionQuestionResource` → `CompetitionAnswerResource`, which omits `is_correct` (verified by reading all resource usages in `CompetitionEloquent`). The leaking `is_correct` in `CompetitionAnswerDashResource` is only reachable from admin routes. So the money-paying quiz is safe on this axis.
+
+**Impact:** currently limited, because answering a `questions` question awards nothing (A.2). But if the intended points feature is built on this endpoint, it will be trivially cheatable from day one. Fix before building on it.
+
+### Severity
+**Medium** (would become **Critical** the moment scoring is attached to it)
+
+### Category
+Security / Business Logic
+
+---
+
+## A.7 Issue #34: Wallet is never refunded when an order is cancelled
+
+### Location
+- `app/Repositories/Eloquents/OrderEloquent.php:128-144` (`changeStatus`)
+- `app/Services/Payment/MyfatoorahService.php:163-202` (`error`)
+
+### Problem
+For `cash` and `wallet` orders the balance is debited at order-creation time (:235-249). Nothing anywhere credits it back:
+
+- `changeStatus()` writes `status` and nothing else — no refund branch.
+- `MyfatoorahService::error()` sets `STATUS_CANCELLED` with no refund.
+- A grep for "refund" across the order and payment code finds only the unused constants `Order::STATUS_REFUNDED` and `Order::PAYMENT_REFUNDED`.
+
+`changeStatus()` also writes `$request['status']` with **no whitelist**, despite `index()` defining the exact list of valid statuses a few lines above at :39-48. Any string an admin sends is persisted.
+
+**Impact:** a customer who pays with wallet and has the order cancelled loses the balance permanently, with no code path to restore it — a support burden and a real loss of customer funds. Combined with the broken RBAC (Issue #4), any admin account can also write arbitrary status values.
+
+### Severity
+**High**
+
+### Category
+Business Logic / Correctness
+
+---
+
+## A.8 Issue #35: Checkout crashes on a product with no translation
+
+### Location
+- `app/Repositories/Eloquents/OrderEloquent.php:228`
+
+### Problem
+```php
+'product_name' => $cartItem->product->translation()->name,
+```
+
+`Translateable::translation()` returns `null` when no row exists for the active locale. There is no null guard, so the call fatals.
+
+This was encountered directly while building the wallet tests: with `APP_LOCALE=ar` and a product lacking an `ar` translation, `store()` returns `500 — Attempt to read property "name" on null` and no order is created. The test fixture had to create translations explicitly to get past it.
+
+The Shopify sync writes only `ar` and `en` translations (`HomeController::upsertProductTranslations`), so any additional locale, or any product created through another path, breaks checkout for the entire cart.
+
+### Severity
+**Medium**
+
+### Category
+Correctness / Error Handling
+
+---
+
+## A.9 Issue #36: Coupon support is half-built and would trust the client
+
+### Location
+- `app/Http/Controllers/Api/CartController.php` — `applyCoupon()`, `removeCoupon()`
+- `app/Models/Cart.php:200-220`
+- `app/Http/Requests/Api/Cart/ApplyCouponRequest.php`
+
+### Problem
+The controller methods, the FormRequest, and the `coupon_code` / `coupon_discount` columns all exist, but **no routes are registered** for them — verified against the full route list. The feature is unreachable.
+
+More importantly, the model method takes the discount as a parameter rather than deriving it:
+
+```php
+public function applyCoupon($couponCode, $discountAmount)
+{
+    $this->coupon_code = $couponCode;
+    $this->coupon_discount = $discountAmount;   // caller-supplied
+```
+
+There is no `coupons` table and no validation of the code. If wired up in its current shape and fed from request input, a client could name any code and any discount.
+
+**Impact:** dead code today. A trap if enabled without redesign — and note that `coupon_discount` already feeds the double-subtraction in Issue #31.
+
+### Severity
+**Low** (unreachable) — **Critical** if routed as-is
+
+### Category
+Code Quality / Business Logic
+
+---
+
+## A.10 Issue #37: Wallet arithmetic is not concurrency-safe outside the fixed paths
+
+### Location
+- `app/Repositories/Eloquents/OrderEloquent.php:237-247`
+- `app/Services/Payment/MyfatoorahService.php:137-144`
+
+### Problem
+Both debit paths use a non-atomic read-modify-write with no row lock:
+
+```php
+$deductible_amount = min($order->subtotal, $user->wallet, $order->wallet_amount);
+walletTransaction($user->id, 'payment_order', -$deductible_amount, $wallet_transaction);
+$user->wallet -= $deductible_amount;
+$user->save();
+```
+
+`OrderEloquent` runs inside a transaction but takes no `lockForUpdate()`; `MyfatoorahService::validate()` has neither. Two concurrent requests can both read the same balance and both write a decrement computed from it.
+
+The ledger call also passes the **pre**-debit balance as `balance`, while `CompetitionEloquent::submit()` passes the **post**-credit value — so the `wallet_transactions.balance` column means different things depending on which code wrote the row, and cannot be used for reconciliation. (`RewardService` now follows the competition convention.)
+
+A separate precision mismatch: `CompetitionAttempt::prize_earned` is cast `decimal:3` and computed with `round(..., 3)`, but `users.wallet` is `decimal(10,2)`. Prizes are silently rounded on credit, so `SUM(prize_earned)` will not reconcile against wallet movements.
+
+### Severity
+**Medium**
+
+### Category
+Performance / Correctness
+
+---
+
+## A.11 What is working correctly
+
+Verified, not assumed:
+
+- **Competition scoring** (`CompetitionEloquent::submit()`) — runs in a transaction, rejects attempts not `IN_PROGRESS`, validates that each submitted answer belongs to the attempt's own question pool, takes `lockForUpdate()` before crediting, and sets a `wallet_credited` flag. This is the reference implementation in the codebase.
+- **Competition answer confidentiality** — public endpoints never expose `is_correct`.
+- **Attempt isolation** — `start()` and `submit()` both scope by `user_id`, so one user cannot submit against another's attempt.
+- **Cooldown** — `cooldownResponse()` enforces a per-user interval between attempts. Note there is still no cap on total attempts per stage, so a stage can be replayed indefinitely at the cooldown rate (raised previously; flagged as a design question rather than a defect).
+- **Reward claims** — now idempotent and concurrency-safe (Issue #29 / Fix #25), covered by 6 tests.
+
+## A.12 Priority order for the economy defects
+
+| Order | Issue | Why first |
+|---|---|---|
+| 1 | **#30** wallet discount without debit | Exploitable now, unbounded, needs only a zeroed field |
+| 2 | **#31** double-subtracted discount | Losing money on every discounted sale with no user action required |
+| 3 | **#32** no order validation | Root enabler of #30 and the `city_id` crash |
+| 4 | **#34** no refund path | Customer funds lost; support and trust cost |
+| 5 | **#35** translation null deref | Hard checkout failure |
+| 6 | **#37** concurrency + ledger consistency | Needed before any balance reconciliation is trustworthy |
+| 7 | **#33** answer leak | Blocking only if the points feature is built on that endpoint |
+| 8 | **A.2** questions award nothing | Feature gap — needs a product decision, not a fix |
+
+**Recommendation:** fix #30, #31, and #32 together in one change. They all live in `OrderEloquent::store()`, they share a root cause — trusting client input and duplicating pricing arithmetic the `Cart` model already performs — and each is independently losing money in production today.
+
+---
+
 # Fixing Plan
 
 Fixes are ordered by urgency. **Phase 0 items should be completed before any code refactoring** — there is no value in improving code on a compromised host, and no safe way to refactor without version control.
@@ -1909,10 +2224,12 @@ These are breaking API changes — coordinate with the frontend and version the 
 
 | Severity | Count | Issues |
 |---|---|---|
-| **Critical** | 7 | #1 webshells, #2 Telescope exposure, #3 debug in production, #4 broken RBAC, #5 open Shopify endpoints, #6 payment callback abuse, **#29 unlimited wallet credit via rewards-claim** |
-| **High** | 6 | #7 hardcoded credentials, #8 stack-trace leakage, #9 mass assignment, #10 god controller, #11 inverted layering, #23 no tests |
-| **Medium** | 10 | #12–#22 (missing classes, undefined variables, dropped validation rules, pagination, search, N+1, blocking I/O, email wipe, routing, date casts) |
-| **Low** | 6 | #24–#28 and #25 (dead code, uninstalled package, HTTP semantics, global helpers, style/analysis baseline) |
+| **Critical** | 9 | #1 webshells, #2 Telescope exposure, #3 debug in production, #4 broken RBAC, #5 open Shopify endpoints, #6 payment callback abuse, #29 unlimited wallet credit *(fixed)*, **#30 wallet discount without debit**, **#31 double-subtracted discount** |
+| **High** | 8 | #7 hardcoded credentials, #8 stack-trace leakage, #9 mass assignment, #10 god controller, #11 inverted layering, #23 no tests, **#32 no order validation**, **#34 no wallet refund** |
+| **Medium** | 13 | #12–#22 (missing classes, undefined variables, dropped validation rules, pagination, search, N+1, blocking I/O, email wipe, routing, date casts), **#33 answer leak**, **#35 translation null deref**, **#37 wallet concurrency** |
+| **Low** | 7 | #24–#28 (dead code, uninstalled package, HTTP semantics, global helpers, style/analysis baseline), **#36 half-built coupons** |
+
+Issues **#30–#37** come from the dedicated point/wallet review — see **Appendix A**. Two of them are Critical and are losing money in production right now; both are proven by executable tests rather than inspection.
 
 **Recommended order:** Phase 0 (contain — webshells, Telescope, debug flag, git) → Phase 1 (authorization and input) → Phase 2 (structure and tests) → Phase 3 (performance) → Phase 4 (hygiene).
 
